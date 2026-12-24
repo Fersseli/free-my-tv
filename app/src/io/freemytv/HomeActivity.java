@@ -211,6 +211,11 @@ public class HomeActivity extends Activity {
         super.onPause();
     }
 
+    @Override protected void onStop() {
+        if (xbox != null) xbox.left();
+        super.onStop();
+    }
+
     /** Home button pressed on the home screen: back to the entry state (focus on the first app, sheet closed). */
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
@@ -219,6 +224,7 @@ public class HomeActivity extends Activity {
             hideSplash();
             AppLog.w("at power-on: Home came first, no Live TV");
         }
+        if (xbox != null) xbox.showPage(wantsAllApps(intent) ? 1 : 0);
         if (home == null) return;
         if (wantsAllApps(intent)) {
             home.showAllApps();
@@ -278,7 +284,10 @@ public class HomeActivity extends Activity {
         }
         if (home != null && home.onKey(event)) return true;
         // A home screen has nowhere to go back to.
-        if (xbox != null && event.getKeyCode() == KeyEvent.KEYCODE_BACK) return true;
+        if (xbox != null && event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) xbox.onBack();
+            return true;
+        }
         return super.dispatchKeyEvent(event);
     }
 

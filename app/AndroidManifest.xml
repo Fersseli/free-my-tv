@@ -37,6 +37,11 @@
          returns null). The shelf and streaming apps, the live TV apps and, through the <intent>, every TV app
          (for "All Apps"). -->
     <queries>
+        <!-- The Xbox home's apps page also lists apps made only for phones. -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
         <!-- Optional App Store top button: Google Play, Amazon Appstore, Yandex TV's store or RuStore. -->
         <package android:name="com.android.vending" />
         <package android:name="com.amazon.venezia" />

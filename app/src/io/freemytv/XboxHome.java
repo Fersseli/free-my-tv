@@ -1,23 +1,32 @@
 package io.freemytv;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RadialGradient;
+import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.util.TypedValue;
+import android.view.FocusFinder;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -28,7 +37,7 @@ import java.util.List;
  */
 final class XboxHome extends FrameLayout implements Recs.Listener {
     private static final String PREF = "xboxHome";
-    private static final long ROTATE_MS = 2 * 60_000L;
+    private static final long ROTATE_MS = 60_000L;
     private static final int GREEN = 0xFF7DBB13, DARK = 0xFF2B2F33;
 
     static boolean enabled(Context c) {
@@ -52,7 +61,15 @@ final class XboxHome extends FrameLayout implements Recs.Listener {
     private final Activity activity;
     private final float k;
     private final Recs recs;
-    private final LinearLayout inputs, shelf;
+    private final LinearLayout inputs, shelf, grid;
+    private final FrameLayout homePage, appsPage;
+    private final TextView homeTab, appsTab;
+    private int page;                 // 0 = home, 1 = apps
+    private View homeFocus;           // where the focus was on home, to come back to it
+    private boolean away = true;      // not on screen until now: the next resume plays the welcome sound
+    private boolean selecting;
+    private File shownFile;
+    private String appKeys = "";
     private final FrameLayout hero;
     private final ImageView heroImage;
     private final TextView heroTitle;
@@ -78,11 +95,19 @@ final class XboxHome extends FrameLayout implements Recs.Listener {
                 new int[]{0xFF6F767D, 0xFFD4D9DE}));
         setClipChildren(false);
 
-        TextView heading = text("home", 64, 0xFFFFFFFF);
-        add(this, heading, 240, 80, 400, 90);
+        homeTab = text("home", 64, 0xFFFFFFFF);
+        add(this, homeTab, 240, 80, 190, 90);
+        appsTab = text("apps", 64, 0x73FFFFFF);
+        add(this, appsTab, 450, 80, 190, 90);
 
+        homePage = page();
+        appsPage = page();
+        appsPage.setVisibility(INVISIBLE);
+        appsPage.setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
+
+        add(homePage, new FloorShadow(a), 180, 985, 1560, 90);
         inputs = column();
-        add(this, inputs, 240, 200, 300, 600);
+        add(homePage, inputs, 240, 200, 300, 600);
 
         hero = tile(DARK);
         heroImage = new ImageView(a);
@@ -93,17 +118,17 @@ final class XboxHome extends FrameLayout implements Recs.Listener {
         heroTitle.setPadding(px(24), px(14), px(24), px(14));
         hero.addView(heroTitle, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         hero.setOnClickListener(v -> openPick());
-        add(this, hero, 552, 200, 816, 600);
+        add(homePage, hero, 552, 200, 816, 600);
 
         LinearLayout right = column();
-        addTile(right, "Todos os apps", v -> showAllApps());
+        addTile(right, "Todos os apps", v -> showPage(1));
         addTile(right, "Ajustes da TV", v -> open(HomeApps.tvSettings(), v));
         addTile(right, "Ajustes do início", v -> open(HomeApps.settings(), v));
-        addTile(right, "Layout clássico", v -> {
+        addTile(right, "Layout clássico", v -> select(() -> {
             toggle(activity);
             activity.recreate();
-        });
-        add(this, right, 1380, 200, 300, 600);
+        }));
+        add(homePage, right, 1380, 200, 300, 600);
 
         HorizontalScrollView scroll = new HorizontalScrollView(a);
         scroll.setClipChildren(false);
@@ -113,19 +138,37 @@ final class XboxHome extends FrameLayout implements Recs.Listener {
         shelf.setClipChildren(false);
         shelf.setPadding(px(20), px(20), px(20), px(20));
         scroll.addView(shelf);
-        add(this, scroll, 220, 830, 1480, 200);
+        add(homePage, scroll, 220, 830, 1480, 200);
+
+        add(appsPage, new FloorShadow(a), 180, 985, 1560, 90);
+        ScrollView down = new ScrollView(a);
+        down.setVerticalScrollBarEnabled(false);
+        grid = column();
+        grid.setPadding(px(28), px(20), px(28), px(28));
+        down.addView(grid);
+        add(appsPage, down, 280, 180, 1360, 840);
 
         loadInputs();
         loadShelf();
+        loadApps();
         inputs.post(() -> hero.requestFocus());
     }
 
     /** Called again on every resume: inputs and apps may have changed. */
     void refresh() {
+        if (away) XboxSounds.play(activity, "welcome");
+        away = false;
+        selecting = false;
         loadInputs();
         loadShelf();
+        loadApps();
         recs.refreshIfStale();
         onRecs();
+    }
+
+    /** Another screen covers this one (an app, the TV off). */
+    void left() {
+        away = true;
     }
 
     @Override protected void onAttachedToWindow() {
@@ -152,16 +195,39 @@ final class XboxHome extends FrameLayout implements Recs.Listener {
     private void showPick() {
         if (picks == null || picks.isEmpty()) {
             shown = null;
+            shownFile = null;
             heroImage.setImageDrawable(null);
             heroTitle.setText("Sem recomendações ainda. Confira a chave do TMDB nos ajustes.");
             return;
         }
-        shown = picks.get(index % picks.size());
-        String title = shown.title == null ? "" : shown.title;
-        if (shown.pkg != null) title = title + "  ·  " + Recs.serviceName(shown);
+        Recs.Pick p = picks.get(index % picks.size());
+        shown = p;
+        String title = p.title == null ? "" : p.title;
+        if (p.pkg != null) title = title + "  ·  " + Recs.serviceName(p);
         heroTitle.setText(title);
-        Backdrop b = recs.backdrop(shown);   // null while it loads: onRecs() comes again when it's ready
-        heroImage.setImageBitmap(b == null ? null : b.image);
+        // The photo itself, cropped to the tile: the classic home's backdrops are cut for its own cards.
+        File file = p.photo != null ? p.photo : recs.readyImage(p);
+        if (file == null) {
+            shownFile = null;
+            heroImage.setImageDrawable(null);
+            recs.backdrop(p);   // downloads it; onRecs() comes again when it's there
+            return;
+        }
+        if (file.equals(shownFile)) return;
+        shownFile = file;
+        int height = px(600);
+        new Thread(() -> {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(file.getPath(), o);
+            o.inSampleSize = 1;
+            while (o.outHeight / (o.inSampleSize * 2) >= height) o.inSampleSize *= 2;
+            o.inJustDecodeBounds = false;
+            Bitmap bitmap = BitmapFactory.decodeFile(file.getPath(), o);
+            post(() -> {
+                if (file.equals(shownFile)) heroImage.setImageBitmap(bitmap);
+            });
+        }, "xbox-pick").start();
     }
 
     private void openPick() {
@@ -170,7 +236,18 @@ final class XboxHome extends FrameLayout implements Recs.Listener {
     }
 
     private void open(HomeApps.Item item, View from) {
-        HomeApps.open(activity, item, from, 0, 0, from.getWidth(), from.getHeight());
+        select(() -> HomeApps.open(activity, item, from, 0, 0, from.getWidth(), from.getHeight()));
+    }
+
+    /** The select sound, then the action a moment later so the sound is heard. */
+    private void select(Runnable then) {
+        if (selecting) return;
+        selecting = true;
+        XboxSounds.play(activity, "select");
+        postDelayed(() -> {
+            selecting = false;
+            then.run();
+        }, 250);
     }
 
     private void loadInputs() {
@@ -231,21 +308,117 @@ final class XboxHome extends FrameLayout implements Recs.Listener {
         }
     }
 
+    // The apps page.
+
     void showAllApps() {
-        PackageManager pm = activity.getPackageManager();
-        Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER);
-        List<ResolveInfo> found = pm.queryIntentActivities(main, 0);
-        Collections.sort(found, new ResolveInfo.DisplayNameComparator(pm));
-        String[] names = new String[found.size()];
-        for (int i = 0; i < names.length; i++) names[i] = String.valueOf(found.get(i).loadLabel(pm));
-        new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("Todos os apps")
-                .setItems(names, (dialog, which) -> {
-                    String pkg = found.get(which).activityInfo.packageName;
-                    Intent launch = pm.getLeanbackLaunchIntentForPackage(pkg);
-                    if (launch != null) activity.startActivity(launch);
-                })
-                .show();
+        showPage(1);
+    }
+
+    void showPage(int to) {
+        if (to == page) return;
+        if (page == 0) homeFocus = homePage.findFocus();
+        page = to;
+        FrameLayout in = to == 1 ? appsPage : homePage, out = to == 1 ? homePage : appsPage;
+        float width = getWidth();
+        XboxSounds.play(activity, to == 1 ? "pageright" : "pageleft");
+        homeTab.setTextColor(to == 0 ? 0xFFFFFFFF : 0x73FFFFFF);
+        appsTab.setTextColor(to == 1 ? 0xFFFFFFFF : 0x73FFFFFF);
+        out.animate().cancel();
+        in.animate().cancel();
+        out.setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
+        in.setDescendantFocusability(FOCUS_AFTER_DESCENDANTS);
+        in.setVisibility(VISIBLE);
+        in.setTranslationX(to == 1 ? width : -width);
+        in.animate().translationX(0).setDuration(260);
+        out.animate().translationX(to == 1 ? -width : width).setDuration(260)
+                .withEndAction(() -> out.setVisibility(INVISIBLE));
+        if (to == 0 && homeFocus != null && homeFocus.isAttachedToWindow()) homeFocus.requestFocus();
+        else in.requestFocus();
+    }
+
+    void onBack() {
+        showPage(0);
+    }
+
+    /** → past the last tile of home goes to apps, ← past the first tile of apps comes back. */
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        int code = event.getKeyCode();
+        if (event.getAction() == KeyEvent.ACTION_DOWN
+                && (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)) {
+            boolean right = code == KeyEvent.KEYCODE_DPAD_RIGHT;
+            ViewGroup current = page == 0 ? homePage : appsPage;
+            View focused = current.findFocus();
+            View next = focused == null || focused == current ? null
+                    : FocusFinder.getInstance().findNextFocus(current, focused, right ? FOCUS_RIGHT : FOCUS_LEFT);
+            if (next == null) {
+                if (event.getRepeatCount() == 0 && right == (page == 0)) showPage(right ? 1 : 0);
+                return true;
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    private void loadApps() {
+        Context app = activity.getApplicationContext();
+        new Thread(() -> {
+            PackageManager pm = app.getPackageManager();
+            // TV apps first, then the ones only made for phones (sideloaded).
+            java.util.Map<String, ResolveInfo> found = new java.util.LinkedHashMap<>();
+            for (String category : new String[]{Intent.CATEGORY_LEANBACK_LAUNCHER, Intent.CATEGORY_LAUNCHER}) {
+                for (ResolveInfo r : pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(category), 0)) {
+                    String pkg = r.activityInfo.packageName;
+                    if (!pkg.equals(app.getPackageName()) && !found.containsKey(pkg)) found.put(pkg, r);
+                }
+            }
+            List<ResolveInfo> list = new ArrayList<>(found.values());
+            Collections.sort(list, new ResolveInfo.DisplayNameComparator(pm));
+            List<String> packages = new ArrayList<>(), labels = new ArrayList<>();
+            List<Drawable> banners = new ArrayList<>(), icons = new ArrayList<>();
+            for (ResolveInfo r : list) {
+                packages.add(r.activityInfo.packageName);
+                labels.add(String.valueOf(r.loadLabel(pm)));
+                Drawable banner = r.activityInfo.loadBanner(pm);
+                banners.add(banner);
+                icons.add(banner == null ? r.loadIcon(pm) : null);
+            }
+            post(() -> setApps(packages, labels, banners, icons));
+        }, "xbox-apps").start();
+    }
+
+    private void setApps(List<String> packages, List<String> labels, List<Drawable> banners, List<Drawable> icons) {
+        String keys = packages.toString();
+        if (keys.equals(appKeys)) return;
+        appKeys = keys;
+        grid.removeAllViews();
+        LinearLayout row = null;
+        for (int i = 0; i < packages.size(); i++) {
+            if (i % 4 == 0) {
+                row = new LinearLayout(activity);
+                row.setClipChildren(false);
+                grid.addView(row);
+            }
+            Drawable banner = banners.get(i);
+            FrameLayout t = tile(banner != null ? DARK : GREEN);
+            ImageView image = new ImageView(activity);
+            image.setImageDrawable(banner != null ? banner : icons.get(i));
+            image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            if (banner == null) image.setPadding(px(30), px(30), px(30), px(30));
+            t.addView(image, new FrameLayout.LayoutParams(-1, px(180)));
+            TextView name = text(labels.get(i), 26, 0xFFFFFFFF);
+            name.setSingleLine(true);
+            name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            name.setGravity(Gravity.CENTER_VERTICAL);
+            name.setPadding(px(16), 0, px(16), 0);
+            name.setBackgroundColor(0xE6101214);
+            t.addView(name, new FrameLayout.LayoutParams(-1, px(52), Gravity.BOTTOM));
+            HomeApps.Item item = HomeApps.app(packages.get(i), labels.get(i));
+            t.setOnClickListener(v -> open(item, v));
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(px(320), px(232));
+            p.setMarginEnd(px(8));
+            p.bottomMargin = px(8);
+            row.addView(t, p);
+        }
+        if (page == 1) appsPage.requestFocus();
     }
 
     // Layout helpers, in the same 1920×1080 space as the classic home.
@@ -288,17 +461,48 @@ final class XboxHome extends FrameLayout implements Recs.Listener {
         column.addView(t, p);
     }
 
+    private FrameLayout page() {
+        FrameLayout f = new FrameLayout(activity);
+        f.setClipChildren(false);
+        addView(f, new FrameLayout.LayoutParams(-1, -1));
+        return f;
+    }
+
+    /** The soft shadow on the "floor" under the whole dashboard. */
+    private static final class FloorShadow extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+
+        FloorShadow(Context c) {
+            super(c);
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+            if (w > 0) paint.setShader(new RadialGradient(0, 0, w / 2f, new int[]{0x66000000, 0x33000000, 0},
+                    new float[]{0, 0.55f, 1}, Shader.TileMode.CLAMP));
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            float radius = getWidth() / 2f;
+            if (radius <= 0) return;
+            c.translate(radius, getHeight() / 2f);
+            c.scale(1, getHeight() / (float) getWidth());
+            c.drawCircle(0, 0, radius, paint);
+        }
+    }
+
     /** A focusable tile: it grows a little and gets a white border when focused. */
     private FrameLayout tile(int color) {
         FrameLayout t = new FrameLayout(activity);
         t.setBackgroundColor(color);
         t.setFocusable(true);
         t.setClickable(true);
+        t.setSoundEffectsEnabled(false);   // the Xbox sound instead of Android's click
+        t.setElevation(px(10));
         GradientDrawable border = new GradientDrawable();
         border.setStroke(Math.max(2, px(6)), 0xFFFFFFFF);
         t.setOnFocusChangeListener((v, has) -> {
             t.setForeground(has ? border : null);
-            t.setTranslationZ(has ? px(12) : 0);
+            t.setTranslationZ(has ? px(14) : 0);
             t.animate().scaleX(has ? 1.04f : 1f).scaleY(has ? 1.04f : 1f).setDuration(120).start();
         });
         return t;
