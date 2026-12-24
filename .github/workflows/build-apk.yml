@@ -24,13 +24,12 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install build tools and platform
         run: |
-          yes | sdkmanager --licenses > /dev/null
-          sdkmanager "build-tools;34.0.0" "platforms;android-34"
+          # The runner already has the Android SDK in $ANDROID_HOME: only add the packages build.sh needs.
+          SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin | sort -V | tail -1)/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null
+          "$SDKMANAGER" "build-tools;34.0.0" "platforms;android-34"
 
       - name: Build (generic, same as the release)
         run: ./build.sh --generic
