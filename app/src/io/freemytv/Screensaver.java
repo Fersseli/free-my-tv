@@ -1,7 +1,13 @@
 package io.freemytv;
 
 import android.service.dreams.DreamService;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.KeyEvent;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 
 /**
  * The Free My TV screensaver (enabled in Free My TV mode via `settings put secure screensaver_components`). The system
@@ -24,6 +30,32 @@ public class Screensaver extends DreamService {
         setScreenBright(true);
         view = new DreamView(this);
         setContentView(view);
+        addLastGame();
+    }
+
+    /** The last Xbox game, small, in the top left corner (only with an OpenXBL key set on the Xbox home). */
+    private void addLastGame() {
+        XboxGame game = XboxGame.cached(this);
+        if (game == null) return;
+        float k = getResources().getDisplayMetrics().widthPixels / 1920f;
+        LinearLayout card = new LinearLayout(this);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding((int) (16 * k), (int) (16 * k), (int) (28 * k), (int) (16 * k));
+        card.setBackgroundColor(0x99000000);
+        if (game.cover.exists()) {
+            ImageView cover = new ImageView(this);
+            cover.setImageBitmap(game.bitmap((int) (96 * k)));
+            card.addView(cover, new LinearLayout.LayoutParams((int) (96 * k), (int) (96 * k)));
+        }
+        TextView text = new TextView(this);
+        text.setText("Último jogo\n" + game.name);
+        text.setTextColor(0xFFFFFFFF);
+        text.setTextSize(TypedValue.COMPLEX_UNIT_PX, 28 * k);
+        text.setPadding((int) (20 * k), 0, 0, 0);
+        card.addView(text);
+        FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
+        p.leftMargin = p.topMargin = (int) (64 * k);
+        addContentView(card, p);
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {

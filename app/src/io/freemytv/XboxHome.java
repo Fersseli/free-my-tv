@@ -1,6 +1,7 @@
 package io.freemytv;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -17,6 +18,14 @@ import android.graphics.RadialGradient;
 import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.os.Build;
+import android.provider.Settings;
+import android.text.InputType;
+import android.widget.EditText;
+import android.widget.Toast;
 import android.media.AudioManager;
 import android.os.SystemClock;
 import android.text.SpannableStringBuilder;
@@ -35,6 +44,7 @@ import java.io.File;
 import java.text.NumberFormat;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Collections;
 import java.util.Date;
 import java.util.List;
@@ -48,7 +58,8 @@ import java.util.Locale;
 final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.Listener {
     private static final String PREF = "xboxHome";
     private static final long ROTATE_MS = 60_000L;
-    private static final int GREEN = 0xFF7DBB13, DARK = 0xFF2B2F33;
+    private static final int GREEN = 0xFF7DBB13, NIGHT_GREEN = 0xFF5F9010, DARK = 0xFF2B2F33;
+    private static final int NIGHT_FROM = 18, NIGHT_TO = 6;
 
     static boolean enabled(Context c) {
         Prefs.init(c);
@@ -85,6 +96,12 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
     private final ImageView heroImage;
     private final TextView heroTitle, homeTab, appsTab, info;
     private final IconView infoIcon;
+    private final Tile wifi;
+    private final NetView netIcon;
+    private final TextView netText;
+    private View beforeWifi;
+    private boolean night;
+    private XboxGame game, shownGame;
     private final List<View> leftTiles = new ArrayList<>(), rightTiles = new ArrayList<>(),
             shelfTiles = new ArrayList<>(), appTiles = new ArrayList<>();
     private List<Recs.Pick> picks = new ArrayList<>();
@@ -108,6 +125,9 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         @Override public void run() {
             data.refreshIfStale();
             showInfo();
+            showNetwork();
+            applyTheme(false);
+            refreshGame(false);
             postDelayed(this, 5_000);
         }
     };
@@ -167,6 +187,19 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
 
         LinearLayout corner = new LinearLayout(a);
         corner.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        corner.setClipChildren(false);
+        wifi = new Tile(a, 0);
+        netIcon = new NetView(a, 40 * k);
+        wifi.addView(netIcon, new FrameLayout.LayoutParams(-1, -1));
+        wifi.setOnClickListener(v -> select(this::openWifi));
+        corner.addView(wifi, new LinearLayout.LayoutParams(px(64), px(60)));
+        netText = text("(não conectado)", 20, 0xFFFFFFFF);
+        netText.setPadding(px(6), 0, px(6), 0);
+        netText.setShadowLayer(px(6), 0, px(2), 0x80000000);
+        netText.setVisibility(GONE);
+        corner.addView(netText);
+        View gap = new View(a);
+        corner.addView(gap, new LinearLayout.LayoutParams(px(24), 1));
         infoIcon = new IconView(a, "sunny", 44 * k);
         corner.addView(infoIcon, new LinearLayout.LayoutParams(px(60), px(60)));
         info = text("", 30, 0xFFFFFFFF);
@@ -179,6 +212,9 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         loadShelf();
         loadApps();
         showInfo();
+        game = XboxGame.cached(a);
+        showNetwork();
+        applyTheme(true);
         post(() -> hero.requestFocus());
     }
 
@@ -194,6 +230,11 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         onRecs();
         data.refreshIfStale();
         showInfo();
+        showNetwork();
+        applyTheme(false);
+        game = XboxGame.cached(activity);
+        showPick();
+        refreshGame(false);
     }
 
     /** Another screen covers this one (an app, the TV off). */
@@ -275,6 +316,12 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
     // The big tile.
 
     private void showPick() {
+        if (game != null && (index % 4 == 3 || picks == null || picks.isEmpty())) {
+            showGame();
+            return;
+        }
+        shownGame = null;
+        heroImage.setScaleType(ImageView.ScaleType.CENTER_CROP);
         if (picks == null || picks.isEmpty()) {
             shown = null;
             shownFile = null;
@@ -282,7 +329,7 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
             heroTitle.setText("Sem recomendações ainda. Confira a chave do TMDB nos ajustes.");
             return;
         }
-        Recs.Pick p = picks.get(index % picks.size());
+        Recs.Pick p = picks.get((index - index / 4) % picks.size());   // every 4th turn is the game's
         shown = p;
         String title = p.title == null ? "" : p.title;
         if (p.pkg != null) title = title + "  ·  " + Recs.serviceName(p);
@@ -312,7 +359,176 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         }, "xbox-pick").start();
     }
 
+    // Continue playing.
+
+    private void showGame() {
+        XboxGame g = game;
+        shown = null;
+        shownGame = g;
+        heroTitle.setText("Continuar jogando  ·  " + g.name + (g.progress.isEmpty() ? "" : "\n" + g.progress));
+        heroImage.setScaleType(ImageView.ScaleType.FIT_CENTER);   // box art: whole
+        if (!g.cover.exists()) {
+            shownFile = null;
+            heroImage.setImageDrawable(null);
+            return;
+        }
+        if (g.cover.equals(shownFile)) return;
+        shownFile = g.cover;
+        int height = px(600);
+        new Thread(() -> {
+            Bitmap bitmap = g.bitmap(height);
+            post(() -> {
+                if (g.cover.equals(shownFile)) heroImage.setImageBitmap(bitmap);
+            });
+        }, "xbox-cover").start();
+    }
+
+    private void refreshGame(boolean now) {
+        XboxGame.refresh(activity, now, problem -> {
+            if (problem == null) {
+                game = XboxGame.cached(activity);
+                shownFile = null;   // same file name, maybe another cover
+                if (now) index = 3;   // show it right away
+                showPick();
+            }
+            if (!now) return;
+            if (problem == null) Toast.makeText(activity, "Xbox conectado", Toast.LENGTH_LONG).show();
+            else dialog("Xbox").setMessage(problem).setPositiveButton("OK", null).show();
+        });
+    }
+
+    /** The TV input the console is on: one named Xbox, else HDMI 1, else the first. */
+    private HomeApps.Item consoleInput() {
+        HomeApps.Item first = null, hdmi1 = null;
+        for (HomeApps.Item it : HomeApps.orderedInputs(activity)) {
+            if (it.kind != HomeApps.INPUT) continue;
+            String label = it.label.toLowerCase(Locale.ROOT).replace(" ", "");
+            if (label.contains("xbox")) return it;
+            if (hdmi1 == null && label.contains("hdmi1")) hdmi1 = it;
+            if (first == null) first = it;
+        }
+        return hdmi1 != null ? hdmi1 : first;
+    }
+
+    // The Xbox account.
+
+    private AlertDialog.Builder dialog(String title) {
+        return new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle(title);
+    }
+
+    private void account() {
+        String[] ways = {"Entrar com a Microsoft (código no celular)", "Usar chave do OpenXBL", "Desconectar"};
+        dialog(XboxGame.connected(activity) ? "Conta Xbox (conectada)" : "Conta Xbox")
+                .setItems(ways, (d, which) -> {
+                    if (which == 0) signIn();
+                    else if (which == 1) askKey();
+                    else {
+                        XboxGame.connect(activity, "", "");
+                        forgetGame();
+                    }
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void forgetGame() {
+        game = null;
+        shownFile = null;
+        showPick();
+    }
+
+    /** Shows the code to type on the phone, and waits while the dialog is open. */
+    private void signIn() {
+        AlertDialog waiting = dialog("Entrar com a Microsoft")
+                .setMessage("Pedindo um código...")
+                .setNegativeButton("Cancelar", null)
+                .create();
+        XboxLogin login = new XboxLogin(activity, new XboxLogin.Listener() {
+            @Override public void code(String code, String address) {
+                waiting.setMessage("No celular, abra:\n" + address + "\n\nE digite o código:\n" + code);
+            }
+
+            @Override public void done(String problem) {
+                if (problem != null) {
+                    waiting.setMessage("Não deu certo:\n" + problem);
+                    return;
+                }
+                waiting.dismiss();
+                forgetGame();
+                refreshGame(true);
+            }
+        });
+        waiting.setOnDismissListener(d -> login.cancel());
+        waiting.show();
+        login.start();
+    }
+
+    private void askKey() {
+        EditText field = new EditText(activity);
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        field.setSingleLine(true);
+        field.setHint("Chave do OpenXBL (xbl.io)");
+        dialog("Chave do OpenXBL")
+                .setView(field)
+                .setPositiveButton("Salvar", (d, w) -> {
+                    String key = field.getText().toString().trim();
+                    if (key.isEmpty()) return;
+                    XboxGame.setKey(activity, key);
+                    game = null;
+                    refreshGame(true);
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+        field.requestFocus();
+    }
+
+    // The network.
+
+    private void showNetwork() {
+        ConnectivityManager cm = (ConnectivityManager) activity.getSystemService(Context.CONNECTIVITY_SERVICE);
+        Network network = cm == null ? null : cm.getActiveNetwork();
+        NetworkCapabilities caps = network == null ? null : cm.getNetworkCapabilities(network);
+        boolean online = caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+        boolean cable = caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
+        netIcon.set(online, cable);
+        netText.setVisibility(online ? GONE : VISIBLE);
+    }
+
+    private void openWifi() {
+        try {
+            activity.startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS));
+        } catch (RuntimeException e) {
+            activity.startActivity(new Intent(Settings.ACTION_SETTINGS));
+        }
+    }
+
+    // Night: black behind, darker greens, faint greenish shadows.
+
+    private void applyTheme(boolean force) {
+        int hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
+        boolean now = hour >= NIGHT_FROM || hour < NIGHT_TO;
+        if (!force && now == night) return;
+        night = now;
+        setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                night ? new int[]{0xFF000000, 0xFF070A07} : new int[]{0xFF6F767D, 0xFFD4D9DE}));
+        tint(this);
+    }
+
+    private void tint(View v) {
+        if (v instanceof Tile) ((Tile) v).tint(night);
+        if (v instanceof FloorShadow) ((FloorShadow) v).tint(night);
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) v;
+            for (int i = 0; i < group.getChildCount(); i++) tint(group.getChildAt(i));
+        }
+    }
+
     private void openPick() {
+        if (shownGame != null) {
+            HomeApps.Item input = consoleInput();
+            if (input != null) open(input, hero);
+            return;
+        }
         if (shown == null || shown.pkg == null) return;
         open(HomeApps.app(shown.pkg, Recs.serviceName(shown), shown.link), hero);
     }
@@ -352,6 +568,8 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         }
         addTile(right, rightTiles, "Ajustes do início", "settings", v -> open(HomeApps.settings(), v));
         addTile(right, rightTiles, "Ajustes da TV", "tv_settings", v -> open(HomeApps.tvSettings(), v));
+        tint(left);
+        tint(right);
     }
 
     private void addTile(LinearLayout column, List<View> tiles, String label, String symbol, OnClickListener action) {
@@ -421,6 +639,7 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
             shelfTiles.add(t);
         }
         showShelf(0);
+        tint(shelf);
     }
 
     /** Slides the shelf so tile `i` is among the visible ones; the others are faint. */
@@ -471,7 +690,7 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         appsFocus = null;
         topRow = 0;
         grid.setTranslationY(0);
-        int count = packages.size() + 1;   // and "Layout clássico"
+        int count = packages.size() + 2;   // then "Conta Xbox" and, last, "Layout clássico"
         LinearLayout row = null;
         for (int i = 0; i < count; i++) {
             if (i % COLUMNS == 0) {
@@ -492,6 +711,12 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
                 t.addView(image, new FrameLayout.LayoutParams(-1, px(198)));
                 HomeApps.Item item = HomeApps.app(packages.get(i), label);
                 t.setOnClickListener(v -> open(item, v));
+            } else if (i == packages.size()) {
+                t = new Tile(activity, GREEN);
+                label = "Conta Xbox";
+                t.addView(new IconView(activity, "gamepad", 110 * k),
+                        new FrameLayout.LayoutParams(-1, px(198)));
+                t.setOnClickListener(v -> select(this::account));
             } else {
                 t = new Tile(activity, GREEN);
                 label = "Layout clássico";
@@ -521,6 +746,7 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         grid.getLayoutParams().height = rows * px(APP_H + APP_GAP);
         grid.requestLayout();
         appsShadow.setVisibility(rows > VISIBLE_ROWS ? INVISIBLE : VISIBLE);
+        tint(grid);
         if (page == 1) post(() -> focus(at(appTiles, 0)));
     }
 
@@ -542,8 +768,9 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
 
     void showPage(int to) {
         if (to == page) return;
-        if (page == 0) homeFocus = findFocus();
-        else appsFocus = findFocus();
+        View current = findFocus() == wifi ? beforeWifi : findFocus();
+        if (page == 0) homeFocus = current;
+        else appsFocus = current;
         page = to;
         FrameLayout in = to == 1 ? appsPage : homePage, out = to == 1 ? homePage : appsPage;
         float width = getWidth();
@@ -584,6 +811,16 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         View f = findFocus(), to = null;
         boolean up = code == KeyEvent.KEYCODE_DPAD_UP, down = code == KeyEvent.KEYCODE_DPAD_DOWN;
         boolean toLeft = code == KeyEvent.KEYCODE_DPAD_LEFT, toRight = code == KeyEvent.KEYCODE_DPAD_RIGHT;
+        if (f == wifi) {
+            if (down) move(beforeWifi != null && beforeWifi.isAttachedToWindow() ? beforeWifi : hero, code);
+            return;
+        }
+        if (up && (f == hero || (!leftTiles.isEmpty() && f == leftTiles.get(0))
+                || (!rightTiles.isEmpty() && f == rightTiles.get(0)))) {
+            beforeWifi = f;
+            move(wifi, code);
+            return;
+        }
         int i;
         if ((i = leftTiles.indexOf(f)) >= 0) {
             lastLeft = i;
@@ -618,7 +855,19 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
     }
 
     private void moveApps(int code, boolean first) {
-        int i = appTiles.indexOf(findFocus()), n = appTiles.size();
+        View f = findFocus();
+        if (f == wifi) {
+            if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                move(beforeWifi != null && appTiles.contains(beforeWifi) ? beforeWifi : at(appTiles, 0), code);
+            }
+            return;
+        }
+        int i = appTiles.indexOf(f), n = appTiles.size();
+        if (code == KeyEvent.KEYCODE_DPAD_UP && i >= 0 && i < COLUMNS) {
+            beforeWifi = f;
+            move(wifi, code);
+            return;
+        }
         if (i < 0) {
             if (code == KeyEvent.KEYCODE_DPAD_LEFT && first) showPage(0);
             else focus(at(appTiles, 0));
@@ -707,9 +956,11 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
     private static final class Tile extends FrameLayout {
         private final Paint border = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final float k;
+        private final boolean green;
 
         Tile(Context c, int color) {
             super(c);
+            green = color == GREEN;
             k = c.getResources().getDisplayMetrics().widthPixels / 1920f;
             setBackgroundColor(color);
             setFocusable(true);
@@ -720,6 +971,15 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
             border.setStyle(Paint.Style.STROKE);
             border.setStrokeWidth(Math.max(2, 6 * k));
             border.setColor(0xFFFFFFFF);
+        }
+
+        void tint(boolean night) {
+            if (green) setBackgroundColor(night ? NIGHT_GREEN : GREEN);
+            if (Build.VERSION.SDK_INT >= 28) {
+                int shadow = night ? 0x806FE03A : 0xFF000000;
+                setOutlineAmbientShadowColor(shadow);
+                setOutlineSpotShadowColor(shadow);
+            }
         }
 
         @Override protected void onFocusChanged(boolean has, int direction, Rect previous) {
@@ -734,6 +994,35 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
             if (!isFocused()) return;
             float half = border.getStrokeWidth() / 2;
             c.drawRect(half, half, getWidth() - half, getHeight() - half, border);
+        }
+    }
+
+    /** Wi-Fi (or the cable); crossed out in red without internet. */
+    private static final class NetView extends View {
+        private final Paint slash = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float size;
+        private boolean online = true, cable;
+
+        NetView(Context c, float size) {
+            super(c);
+            this.size = size;
+            slash.setColor(0xFFFF5A50);
+            slash.setStrokeWidth(size / 9);
+            slash.setStrokeCap(Paint.Cap.ROUND);
+        }
+
+        void set(boolean isOnline, boolean isCable) {
+            if (isOnline == online && isCable == cable) return;
+            online = isOnline;
+            cable = isCable;
+            invalidate();
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            float x = getWidth() / 2f, y = getHeight() / 2f, half = size * 0.45f;
+            Symbols.draw(getContext(), c, online && cable ? "ethernet" : "wifi", x, y, size,
+                    online ? 0xFFFFFFFF : 0x99FFFFFF);
+            if (!online) c.drawLine(x - half, y - half, x + half, y + half, slash);
         }
     }
 
@@ -797,13 +1086,26 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
     private static final class FloorShadow extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
 
+        private boolean night;
+
         FloorShadow(Context c) {
             super(c);
         }
 
+        void tint(boolean on) {
+            night = on;
+            shade(getWidth());
+            invalidate();
+        }
+
+        private void shade(int w) {
+            if (w <= 0) return;
+            int[] colors = night ? new int[]{0x385FD02A, 0x1C5FD02A, 0x005FD02A} : new int[]{0x66000000, 0x33000000, 0};
+            paint.setShader(new RadialGradient(0, 0, w / 2f, colors, new float[]{0, 0.55f, 1}, Shader.TileMode.CLAMP));
+        }
+
         @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
-            if (w > 0) paint.setShader(new RadialGradient(0, 0, w / 2f, new int[]{0x66000000, 0x33000000, 0},
-                    new float[]{0, 0.55f, 1}, Shader.TileMode.CLAMP));
+            shade(w);
         }
 
         @Override protected void onDraw(Canvas c) {
