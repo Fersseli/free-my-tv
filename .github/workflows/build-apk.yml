@@ -31,6 +31,13 @@ jobs:
           yes | "$SDKMANAGER" --licenses > /dev/null
           "$SDKMANAGER" "build-tools;34.0.0" "platforms;android-34"
 
+      # Keeps the signing key between builds, so a newer APK installs over the previous one.
+      - name: Signing key
+        uses: actions/cache@v4
+        with:
+          path: freemytv.keystore
+          key: freemytv-keystore-v1
+
       - name: Build (generic, same as the release)
         run: ./build.sh --generic
 
