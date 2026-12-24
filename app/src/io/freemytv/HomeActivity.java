@@ -283,11 +283,7 @@ public class HomeActivity extends Activity {
             return true;
         }
         if (home != null && home.onKey(event)) return true;
-        // A home screen has nowhere to go back to.
-        if (xbox != null && event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
-            if (event.getAction() == KeyEvent.ACTION_DOWN) xbox.onBack();
-            return true;
-        }
+        if (xbox != null && xbox.onKey(event)) return true;
         return super.dispatchKeyEvent(event);
     }
 
