@@ -1,0 +1,43 @@
+name: Build APK
+
+# Builds FreeMyTV.apk in GitHub's cloud, so no Android SDK is needed on your computer.
+# Run it by hand: Actions tab -> "Build APK" -> "Run workflow". Download the result from the run's "Artifacts".
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install build tools and platform
+        run: |
+          yes | sdkmanager --licenses > /dev/null
+          sdkmanager "build-tools;34.0.0" "platforms;android-34"
+
+      - name: Build (generic, same as the release)
+        run: ./build.sh --generic
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: FreeMyTV
+          path: FreeMyTV.apk
+          if-no-files-found: error
