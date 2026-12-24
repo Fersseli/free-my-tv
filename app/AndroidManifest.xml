@@ -180,6 +180,12 @@
         </activity>
 
         <activity
+            android:name=".XboxToggle"
+            android:process=":home"
+            android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay" />
+
+        <activity
             android:name=".QuickSettingsActivity"
             android:process=":home"
             android:exported="false"

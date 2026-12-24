@@ -2211,6 +2211,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private static List<HomeApps.Item> drawerList(Context c) {
         List<HomeApps.Item> list = HomeApps.orderedInputs(c);
         list.addAll(HomeApps.drawerShortcuts(c));
+        list.add(XboxHome.switchItem(c));
         list.addAll(BluetoothAudio.items(c));   // empty unless on in Home Settings, and until the drawer has read the speakers
         list.addAll(HomeAssistant.items(c));   // empty unless configured and on in Home Settings
         return list;

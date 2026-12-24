@@ -29,6 +29,7 @@ public class HomeActivity extends Activity {
                 || Intent.ACTION_ALL_APPS.equals(intent.getAction()));
     }
     private HomeView home;
+    private XboxHome xbox;   // the optional Xbox-style home; then `home` stays null
     private int prefsVersion = Prefs.version;   // settings changed while we were away: start over
 
     @Override protected void onCreate(Bundle savedInstanceState) {
@@ -56,6 +57,11 @@ public class HomeActivity extends Activity {
             return;
         }
         Ui.init(this);
+        if (XboxHome.enabled(this)) {
+            xbox = new XboxHome(this);
+            setContentView(xbox);
+            return;
+        }
         home = new HomeView(this);
         setContentView(home);
         getWindow().setBackgroundDrawable(null);
@@ -186,6 +192,7 @@ public class HomeActivity extends Activity {
             return;
         }
         if (home != null) home.resume();
+        if (xbox != null) xbox.refresh();
         if (liveDark && home != null) {   // the screen came on with the home screen in front
             liveDark = false;
             home.removeCallbacks(powerOnLive);
@@ -266,9 +273,12 @@ public class HomeActivity extends Activity {
         // is on: a TCL's is on for its app buttons, and its Apps key then did nothing.
         if (event.getKeyCode() == KeyEvent.KEYCODE_ALL_APPS && !remoteButton(KeyEvent.KEYCODE_ALL_APPS)) {
             if (event.getAction() == KeyEvent.ACTION_DOWN && home != null) home.showAllApps();
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0 && xbox != null) xbox.showAllApps();
             return true;
         }
         if (home != null && home.onKey(event)) return true;
+        // A home screen has nowhere to go back to.
+        if (xbox != null && event.getKeyCode() == KeyEvent.KEYCODE_BACK) return true;
         return super.dispatchKeyEvent(event);
     }
 
