@@ -17,11 +17,6 @@ import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 
-/**
- * Sign-in with a Microsoft account by code (OAuth device flow), then Xbox Live's tokens. No password touches the TV and
- * there is no client secret; the client ID below only names the app registration (it isn't secret). Microsoft means the
- * XboxLive.signin scope for partners, so any step here may be refused: the message says which.
- */
 final class XboxLogin {
     private static final String CLIENT_ID = "7f394f9b-be17-4b75-86d8-34348b774b7f";
     private static final String OAUTH = "https://login.microsoftonline.com/consumers/oauth2/v2.0/";
@@ -29,9 +24,21 @@ final class XboxLogin {
 
     interface Listener {
         void code(String code, String address);
-
-        /** `problem` is null once signed in. */
         void done(String problem);
+    }
+
+    static final class Profile {
+        String gamertag = "", gamerscore = "", gamerpicUrl = "";
+    }
+
+    static final class Achievement {
+        String name = "", gameName = "", imageUrl = "";
+        int score = 0;
+    }
+
+    private static final class Xsts {
+        final String token, uhs, xuid;
+        Xsts(String token, String uhs, String xuid) { this.token = token; this.uhs = uhs; this.xuid = xuid; }
     }
 
     private final Context context;
@@ -44,20 +51,15 @@ final class XboxLogin {
         listener = l;
     }
 
-    void cancel() {
-        cancelled = true;
-    }
+    void cancel() { cancelled = true; }
 
     void start() {
         new Thread(() -> {
-            try {
-                run();
-            } catch (Exception e) {
+            try { run(); }
+            catch (Exception e) {
                 String problem = e.getMessage() == null ? "erro de rede" : e.getMessage();
                 AppLog.w("xbox sign-in: " + problem);
-                main.post(() -> {
-                    if (!cancelled) listener.done(problem);
-                });
+                main.post(() -> { if (!cancelled) listener.done(problem); });
             }
         }, "xbox-login").start();
     }
@@ -68,9 +70,7 @@ final class XboxLogin {
         String device = start.body.getString("device_code");
         String code = start.body.getString("user_code");
         String address = start.body.getString("verification_uri");
-        main.post(() -> {
-            if (!cancelled) listener.code(code, address);
-        });
+        main.post(() -> { if (!cancelled) listener.code(code, address); });
         long every = start.body.optInt("interval", 5) * 1000L;
         long until = SystemClock.elapsedRealtime() + start.body.optInt("expires_in", 900) * 1000L;
         while (!cancelled && SystemClock.elapsedRealtime() < until) {
@@ -93,13 +93,12 @@ final class XboxLogin {
         if (!cancelled) throw new IOException("o código expirou, tente de novo");
     }
 
-    /** The account's title history, straight from Xbox Live. Off the main thread. */
-    static JSONArray titles(Context c, String refresh) throws Exception {
+    /** Obtém o token XSTS e o XUID a partir do refresh token. */
+    private static Xsts xsts(Context c, String refresh) throws Exception {
         Answer token = form(OAUTH + "token", "client_id", CLIENT_ID, "scope", SCOPE,
                 "grant_type", "refresh_token", "refresh_token", refresh);
         if (token.status != 200) throw new IOException("entre de novo (" + token.why() + ")");
         String next = token.body.optString("refresh_token");
-        // Unless the person disconnected or changed accounts meanwhile.
         if (!next.isEmpty() && refresh.equals(XboxGame.refreshToken(c))) XboxGame.keepRefreshToken(c, next);
 
         Answer user = json("https://user.auth.xboxlive.com/user/authenticate", new JSONObject()
@@ -121,11 +120,14 @@ final class XboxLogin {
             throw new IOException("Xbox Live (autorização) recusou: " + xsts.status + " " + xsts.body.optString("XErr"));
         }
         JSONObject who = xsts.body.getJSONObject("DisplayClaims").getJSONArray("xui").getJSONObject(0);
+        return new Xsts(xsts.body.getString("Token"), who.getString("uhs"), who.getString("xid"));
+    }
 
-        HttpURLConnection http = open("https://titlehub.xboxlive.com/users/xuid(" + who.getString("xid")
+    static JSONArray titles(Context c, String refresh) throws Exception {
+        Xsts x = xsts(c, refresh);
+        HttpURLConnection http = open("https://titlehub.xboxlive.com/users/xuid(" + x.xuid
                 + ")/titles/titlehistory/decoration/achievement,image");
-        http.setRequestProperty("Authorization",
-                "XBL3.0 x=" + who.getString("uhs") + ";" + xsts.body.getString("Token"));
+        http.setRequestProperty("Authorization", "XBL3.0 x=" + x.uhs + ";" + x.token);
         http.setRequestProperty("x-xbl-contract-version", "2");
         http.setRequestProperty("Accept-Language", "pt-BR");
         Answer history = answer(http);
@@ -133,16 +135,63 @@ final class XboxLogin {
         return history.body.optJSONArray("titles");
     }
 
+    static Profile fetchProfile(Context c, String refresh) throws Exception {
+        Xsts x = xsts(c, refresh);
+        HttpURLConnection http = open("https://profile.xboxlive.com/users/xuid(" + x.xuid + ")/profile/settings");
+        http.setRequestProperty("Authorization", "XBL3.0 x=" + x.uhs + ";" + x.token);
+        http.setRequestProperty("x-xbl-contract-version", "2");
+        http.setRequestProperty("Accept-Language", "pt-BR");
+        Answer r = answer(http);
+        if (r.status != 200) throw new IOException("perfil recusado: " + r.status);
+        Profile p = new Profile();
+        JSONArray users = r.body.optJSONArray("profileUsers");
+        if (users != null && users.length() > 0) {
+            JSONArray settings = users.getJSONObject(0).optJSONArray("settings");
+            if (settings != null) {
+                for (int i = 0; i < settings.length(); i++) {
+                    JSONObject s = settings.getJSONObject(i);
+                    String id = s.optString("id"), value = s.optString("value");
+                    if ("Gamertag".equals(id)) p.gamertag = value;
+                    else if ("Gamerscore".equals(id)) p.gamerscore = value;
+                    else if ("GameDisplayPicRaw".equals(id)) p.gamerpicUrl = value;
+                }
+            }
+        }
+        return p;
+    }
+
+    static Achievement fetchRecentAchievement(Context c, String refresh) throws Exception {
+        Xsts x = xsts(c, refresh);
+        HttpURLConnection http = open("https://achievements.xboxlive.com/users/xuid(" + x.xuid
+                + ")/achievements?orderBy=unlockDate&top=1");
+        http.setRequestProperty("Authorization", "XBL3.0 x=" + x.uhs + ";" + x.token);
+        http.setRequestProperty("x-xbl-contract-version", "2");
+        http.setRequestProperty("Accept-Language", "pt-BR");
+        Answer r = answer(http);
+        if (r.status != 200) return null;
+        JSONArray list = r.body.optJSONArray("achievements");
+        if (list == null || list.length() == 0) return null;
+        JSONObject a = list.getJSONObject(0);
+        Achievement ach = new Achievement();
+        ach.name = a.optString("name");
+        ach.score = a.optInt("gamerscore");
+        JSONArray ta = a.optJSONArray("titleAssociations");
+        if (ta != null && ta.length() > 0) ach.gameName = ta.getJSONObject(0).optString("name");
+        JSONArray media = a.optJSONArray("mediaAssets");
+        if (media != null) {
+            for (int i = 0; i < media.length(); i++) {
+                JSONObject m = media.getJSONObject(i);
+                if ("Large".equals(m.optString("name"))) { ach.imageUrl = m.optString("url"); break; }
+            }
+            if (ach.imageUrl.isEmpty() && media.length() > 0) ach.imageUrl = media.getJSONObject(0).optString("url");
+        }
+        return ach;
+    }
+
     private static final class Answer {
         final int status;
-        final JSONObject body;   // empty when there was none
-
-        Answer(int status, JSONObject body) {
-            this.status = status;
-            this.body = body;
-        }
-
-        /** Microsoft's own words, first line only. */
+        final JSONObject body;
+        Answer(int status, JSONObject body) { this.status = status; this.body = body; }
         String why() {
             String text = body.optString("error_description", body.optString("error"));
             int end = text.indexOf('\r') >= 0 ? text.indexOf('\r') : text.indexOf('\n');
@@ -155,7 +204,7 @@ final class XboxLogin {
         HttpURLConnection http = (HttpURLConnection) new URL(url).openConnection();
         http.setConnectTimeout(10_000);
         http.setReadTimeout(20_000);
-        http.setInstanceFollowRedirects(false);   // tokens go to the named host only
+        http.setInstanceFollowRedirects(false);
         http.setRequestProperty("Accept", "application/json");
         return http;
     }
@@ -197,14 +246,9 @@ final class XboxLogin {
                 }
             }
             JSONObject body;
-            try {
-                body = new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
-            } catch (org.json.JSONException e) {
-                body = new JSONObject();
-            }
+            try { body = new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8)); }
+            catch (org.json.JSONException e) { body = new JSONObject(); }
             return new Answer(status, body);
-        } finally {
-            http.disconnect();
-        }
+        } finally { http.disconnect(); }
     }
 }

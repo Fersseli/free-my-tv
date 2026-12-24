@@ -9,12 +9,12 @@ import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
-import android.graphics.Paint;
 import android.graphics.LinearGradient;
+import android.graphics.Paint;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
-import android.graphics.Rect;
 import android.graphics.RadialGradient;
+import android.graphics.Rect;
 import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -22,12 +22,11 @@ import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.InputType;
-import android.widget.EditText;
-import android.widget.Toast;
-import android.media.AudioManager;
-import android.os.SystemClock;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
@@ -35,10 +34,12 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.File;
 import java.text.NumberFormat;
@@ -50,15 +51,10 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
-/**
- * Optional home screen in the style of the Xbox 360 dashboard: inputs on the left, a big rotating pick in the middle,
- * settings on the right and the shelf's apps below; a second page with every app. The D-pad is handled here (onKey),
- * so every move has its sound and the pages turn exactly at their edges.
- */
 final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.Listener {
     private static final String PREF = "xboxHome";
     private static final long ROTATE_MS = 60_000L;
-    private static final int GREEN = 0xFF7DBB13, NIGHT_GREEN = 0xFF5F9010, DARK = 0xFF2B2F33;
+    private static final int GREEN = 0xFF107C10, NIGHT_GREEN = 0xFF0A5A0A, DARK = 0xFF1E1E1E;
     private static final int NIGHT_FROM = 18, NIGHT_TO = 6;
 
     static boolean enabled(Context c) {
@@ -72,7 +68,6 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         Prefs.changed();
     }
 
-    /** The classic home's way in: a tile in the bottom drawer. */
     static HomeApps.Item switchItem(Context c) {
         HomeApps.Item it = HomeApps.action(HomeApps.DEVICE, "xbox-layout", "Layout Xbox", "tv");
         it.intent = new Intent(c, XboxToggle.class);
@@ -90,11 +85,13 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
     private final Recs recs;
     private final HomeData data;
     private final LinearLayout left, right, shelf, grid;
-    private final FrameLayout homePage, appsPage;
+    private final FrameLayout homePage;
+    private final XboxGamesPage gamesPage;
+    private final FrameLayout appsPage;
     private final View appsShadow;
     private final Tile hero;
     private final ImageView heroImage;
-    private final TextView heroTitle, homeTab, appsTab, info;
+    private final TextView heroTitle, homeTab, gamesTab, appsTab, info;
     private final IconView infoIcon;
     private final Tile wifi;
     private final NetView netIcon;
@@ -108,27 +105,30 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
     private Recs.Pick shown;
     private File shownFile;
     private int index, page, topRow, shelfFirst, lastLeft = 1, lastRight = 1;
-    private View homeFocus, appsFocus;
+    private View homeFocus, gamesFocus, appsFocus;
     private boolean away = true, selecting;
     private String inputKeys, shelfKeys = "", appKeys = "";
     private final long infoStart = SystemClock.uptimeMillis();
+    private final Handler handler = new Handler(Looper.getMainLooper());
 
     private final Runnable rotate = new Runnable() {
         @Override public void run() {
+            if (away) return;
             index++;
             showPick();
-            postDelayed(this, ROTATE_MS);
+            handler.postDelayed(this, ROTATE_MS);
         }
     };
 
     private final Runnable tick = new Runnable() {
         @Override public void run() {
+            if (away) return;
             data.refreshIfStale();
             showInfo();
             showNetwork();
             applyTheme(false);
             refreshGame(false);
-            postDelayed(this, 5_000);
+            handler.postDelayed(this, 5_000);
         }
     };
 
@@ -140,10 +140,14 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         data = HomeData.get(a);
         XboxSounds.load(a);
         setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0xFF6F767D, 0xFFD4D9DE}));
+                new int[]{0xFF1A1A1A, 0xFF2D2D2D}));
         setClipChildren(false);
 
         homePage = page();
+        gamesPage = new XboxGamesPage(a);
+        gamesPage.setClipChildren(false);
+        addView(gamesPage, new FrameLayout.LayoutParams(-1, -1));
+        gamesPage.setVisibility(INVISIBLE);
         appsPage = page();
         appsPage.setVisibility(INVISIBLE);
 
@@ -157,7 +161,7 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         heroImage = new ImageView(a);
         heroImage.setScaleType(ImageView.ScaleType.CENTER_CROP);
         hero.addView(heroImage, new FrameLayout.LayoutParams(-1, -1));
-        heroTitle = text("", 34, 0xFFFFFFFF);
+        heroTitle = text("", 36, 0xFFFFFFFF);
         heroTitle.setBackgroundColor(0xCC101214);
         heroTitle.setPadding(px(24), px(14), px(24), px(14));
         hero.addView(heroTitle, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
@@ -179,20 +183,30 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         grid = column();
         add(viewport, grid, (int) APP_X, (int) APP_Y, (int) (COLUMNS * (APP_W + APP_GAP)), (int) (APP_H + APP_GAP));
 
-        // Added after the pages: nothing is ever drawn over the tabs.
         homeTab = text("home", 64, 0xFFFFFFFF);
-        add(this, homeTab, 240, 80, 190, 90);
+        add(this, homeTab, 180, 80, 190, 90);
+        gamesTab = text("jogos", 64, 0x73FFFFFF);
+        add(this, gamesTab, 380, 80, 190, 90);
         appsTab = text("apps", 64, 0x73FFFFFF);
-        add(this, appsTab, 450, 80, 190, 90);
+        add(this, appsTab, 580, 80, 190, 90);
 
         LinearLayout corner = new LinearLayout(a);
         corner.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         corner.setClipChildren(false);
+
         wifi = new Tile(a, 0);
-        netIcon = new NetView(a, 40 * k);
+        GradientDrawable round = new GradientDrawable();
+        round.setShape(GradientDrawable.OVAL);
+        round.setColor(0x33FFFFFF);
+        wifi.setBackground(round);
+        netIcon = new NetView(a, 44 * k);
         wifi.addView(netIcon, new FrameLayout.LayoutParams(-1, -1));
-        wifi.setOnClickListener(v -> select(this::openWifi));
-        corner.addView(wifi, new LinearLayout.LayoutParams(px(64), px(60)));
+        wifi.setOnClickListener(v -> {
+            XboxSounds.play(activity, "select");
+            openWifi();
+        });
+        corner.addView(wifi, new LinearLayout.LayoutParams(px(72), px(72)));
+
         netText = text("(não conectado)", 20, 0xFFFFFFFF);
         netText.setPadding(px(6), 0, px(6), 0);
         netText.setShadowLayer(px(6), 0, px(2), 0x80000000);
@@ -202,7 +216,7 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         corner.addView(gap, new LinearLayout.LayoutParams(px(24), 1));
         infoIcon = new IconView(a, "sunny", 44 * k);
         corner.addView(infoIcon, new LinearLayout.LayoutParams(px(60), px(60)));
-        info = text("", 30, 0xFFFFFFFF);
+        info = text("", 26, 0xFFFFFFFF);
         info.setSingleLine(true);
         info.setShadowLayer(px(6), 0, px(2), 0x80000000);
         corner.addView(info);
@@ -218,7 +232,6 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         post(() -> hero.requestFocus());
     }
 
-    /** Called again on every resume: inputs and apps may have changed. */
     void refresh() {
         if (away) XboxSounds.play(activity, "welcome");
         away = false;
@@ -233,13 +246,20 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         showNetwork();
         applyTheme(false);
         game = XboxGame.cached(activity);
+        gamesPage.refresh();
         showPick();
         refreshGame(false);
+        handler.removeCallbacks(rotate);
+        handler.removeCallbacks(tick);
+        handler.postDelayed(rotate, ROTATE_MS);
+        handler.post(tick);
     }
 
-    /** Another screen covers this one (an app, the TV off). */
     void left() {
         away = true;
+        handler.removeCallbacks(rotate);
+        handler.removeCallbacks(tick);
+        gamesPage.stopAvatar();
     }
 
     @Override protected void onAttachedToWindow() {
@@ -248,15 +268,14 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         data.addListener(this);
         recs.refreshIfStale();
         onRecs();
-        postDelayed(rotate, ROTATE_MS);
-        post(tick);
     }
 
     @Override protected void onDetachedFromWindow() {
         recs.removeListener(this);
         data.removeListener(this);
-        removeCallbacks(rotate);
-        removeCallbacks(tick);
+        handler.removeCallbacks(rotate);
+        handler.removeCallbacks(tick);
+        gamesPage.stopAvatar();
         super.onDetachedFromWindow();
     }
 
@@ -270,8 +289,6 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
     @Override public void onData() {
         post(this::showInfo);
     }
-
-    // The corner: date, weather and city; now and then the dollar and Bitcoin.
 
     private void showInfo() {
         boolean prices = (SystemClock.uptimeMillis() - infoStart) % (WEATHER_MS + PRICES_MS) >= WEATHER_MS;
@@ -288,7 +305,7 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
             info.setText(text);
             return;
         }
-        String date = new SimpleDateFormat("dd/MM/yyyy", new Locale("pt", "BR")).format(new Date());
+        String date = new SimpleDateFormat("dd/MM", new Locale("pt", "BR")).format(new Date());
         HomeData.Weather w = data.weather;
         if (w == null || Double.isNaN(w.temp)) {
             infoIcon.setVisibility(GONE);
@@ -313,8 +330,6 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
     }
 
-    // The big tile.
-
     private void showPick() {
         if (game != null && (index % 4 == 3 || picks == null || picks.isEmpty())) {
             showGame();
@@ -329,17 +344,16 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
             heroTitle.setText("Sem recomendações ainda. Confira a chave do TMDB nos ajustes.");
             return;
         }
-        Recs.Pick p = picks.get((index - index / 4) % picks.size());   // every 4th turn is the game's
+        Recs.Pick p = picks.get((index - index / 4) % picks.size());
         shown = p;
         String title = p.title == null ? "" : p.title;
         if (p.pkg != null) title = title + "  ·  " + Recs.serviceName(p);
         heroTitle.setText(title);
-        // The photo itself, cropped to the tile: the classic home's backdrops are cut for its own cards.
         File file = p.photo != null ? p.photo : recs.readyImage(p);
         if (file == null) {
             shownFile = null;
             heroImage.setImageDrawable(null);
-            recs.backdrop(p);   // downloads it; onRecs() comes again when it's there
+            recs.backdrop(p);
             return;
         }
         if (file.equals(shownFile)) return;
@@ -359,14 +373,12 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         }, "xbox-pick").start();
     }
 
-    // Continue playing.
-
     private void showGame() {
         XboxGame g = game;
         shown = null;
         shownGame = g;
         heroTitle.setText("Continuar jogando  ·  " + g.name + (g.progress.isEmpty() ? "" : "\n" + g.progress));
-        heroImage.setScaleType(ImageView.ScaleType.FIT_CENTER);   // box art: whole
+        heroImage.setScaleType(ImageView.ScaleType.FIT_CENTER);
         if (!g.cover.exists()) {
             shownFile = null;
             heroImage.setImageDrawable(null);
@@ -384,12 +396,14 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
     }
 
     private void refreshGame(boolean now) {
+        if (away && !now) return;
         XboxGame.refresh(activity, now, problem -> {
             if (problem == null) {
                 game = XboxGame.cached(activity);
-                shownFile = null;   // same file name, maybe another cover
-                if (now) index = 3;   // show it right away
+                shownFile = null;
+                if (now) index = 3;
                 showPick();
+                gamesPage.refresh();
             }
             if (!now) return;
             if (problem == null) Toast.makeText(activity, "Xbox conectado", Toast.LENGTH_LONG).show();
@@ -397,7 +411,6 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         });
     }
 
-    /** The TV input the console is on: one named Xbox, else HDMI 1, else the first. */
     private HomeApps.Item consoleInput() {
         HomeApps.Item first = null, hdmi1 = null;
         for (HomeApps.Item it : HomeApps.orderedInputs(activity)) {
@@ -409,8 +422,6 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         }
         return hdmi1 != null ? hdmi1 : first;
     }
-
-    // The Xbox account.
 
     private AlertDialog.Builder dialog(String title) {
         return new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle(title);
@@ -435,9 +446,9 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         game = null;
         shownFile = null;
         showPick();
+        gamesPage.refresh();
     }
 
-    /** Shows the code to type on the phone, and waits while the dialog is open. */
     private void signIn() {
         AlertDialog waiting = dialog("Entrar com a Microsoft")
                 .setMessage("Pedindo um código...")
@@ -482,8 +493,6 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         field.requestFocus();
     }
 
-    // The network.
-
     private void showNetwork() {
         ConnectivityManager cm = (ConnectivityManager) activity.getSystemService(Context.CONNECTIVITY_SERVICE);
         Network network = cm == null ? null : cm.getActiveNetwork();
@@ -496,13 +505,17 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
 
     private void openWifi() {
         try {
-            activity.startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS));
+            Intent intent = new Intent(Settings.ACTION_WIFI_SETTINGS);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            activity.startActivity(intent);
         } catch (RuntimeException e) {
-            activity.startActivity(new Intent(Settings.ACTION_SETTINGS));
+            try {
+                Intent intent = new Intent(Settings.ACTION_SETTINGS);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                activity.startActivity(intent);
+            } catch (RuntimeException ignored) { }
         }
     }
-
-    // Night: black behind, darker greens, faint greenish shadows.
 
     private void applyTheme(boolean force) {
         int hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
@@ -510,7 +523,7 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         if (!force && now == night) return;
         night = now;
         setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                night ? new int[]{0xFF000000, 0xFF070A07} : new int[]{0xFF6F767D, 0xFFD4D9DE}));
+                night ? new int[]{0xFF000000, 0xFF070A07} : new int[]{0xFF1A1A1A, 0xFF2D2D2D}));
         tint(this);
     }
 
@@ -537,7 +550,6 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         select(() -> HomeApps.open(activity, item, from, 0, 0, from.getWidth(), from.getHeight()));
     }
 
-    /** The select sound, then the action a moment later so the sound is heard. */
     private void select(Runnable then) {
         if (selecting) return;
         selecting = true;
@@ -547,8 +559,6 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
             then.run();
         }, 200);
     }
-
-    // The two columns: Live TV, HDMI 1, HDMI 2 | HDMI 3, home settings, TV settings.
 
     private void loadInputs() {
         List<HomeApps.Item> list = HomeApps.orderedInputs(activity);
@@ -562,7 +572,7 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         rightTiles.clear();
         for (int i = 0; i < Math.min(4, list.size()); i++) {
             HomeApps.Item it = list.get(i);
-            String symbol = it.symbol == null ? "tv" : it.symbol;   // the classic home's own
+            String symbol = it.symbol == null ? "tv" : it.symbol;
             if (i < 3) addTile(left, leftTiles, it.label, symbol, v -> open(it, v));
             else addTile(right, rightTiles, it.label, symbol, v -> open(it, v));
         }
@@ -587,8 +597,6 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         column.addView(t, p);
         tiles.add(t);
     }
-
-    // The shelf: the same apps as the classic home.
 
     private void loadShelf() {
         Context app = activity.getApplicationContext();
@@ -642,7 +650,6 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         tint(shelf);
     }
 
-    /** Slides the shelf so tile `i` is among the visible ones; the others are faint. */
     private void showShelf(int i) {
         if (i < shelfFirst) shelfFirst = i;
         if (i >= shelfFirst + SHELF_VISIBLE) shelfFirst = i - SHELF_VISIBLE + 1;
@@ -652,13 +659,10 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         }
     }
 
-    // The apps page: every app, then the way back to the classic home.
-
     private void loadApps() {
         Context app = activity.getApplicationContext();
         new Thread(() -> {
             PackageManager pm = app.getPackageManager();
-            // TV apps first, then the ones only made for phones (sideloaded).
             java.util.Map<String, ResolveInfo> found = new java.util.LinkedHashMap<>();
             for (String category : new String[]{Intent.CATEGORY_LEANBACK_LAUNCHER, Intent.CATEGORY_LAUNCHER}) {
                 for (ResolveInfo r : pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(category), 0)) {
@@ -690,7 +694,7 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         appsFocus = null;
         topRow = 0;
         grid.setTranslationY(0);
-        int count = packages.size() + 2;   // then "Conta Xbox" and, last, "Layout clássico"
+        int count = packages.size() + 2;
         LinearLayout row = null;
         for (int i = 0; i < count; i++) {
             if (i % COLUMNS == 0) {
@@ -727,12 +731,11 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
                     activity.recreate();
                 }));
             }
-            // A soft dark fade under the name, not a solid bar.
             View shade = new View(activity);
             shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
                     new int[]{0xF0101214, 0xA0101214, 0x00101214}));
             t.addView(shade, new FrameLayout.LayoutParams(-1, px(76), Gravity.BOTTOM));
-            TextView name = text(label, 25, 0xFFFFFFFF);
+            TextView name = text(label, 26, 0xFFFFFFFF);
             name.setSingleLine(true);
             name.setEllipsize(android.text.TextUtils.TruncateAt.END);
             name.setPadding(px(16), 0, px(16), px(8));
@@ -747,10 +750,9 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         grid.requestLayout();
         appsShadow.setVisibility(rows > VISIBLE_ROWS ? INVISIBLE : VISIBLE);
         tint(grid);
-        if (page == 1) post(() -> focus(at(appTiles, 0)));
+        if (page == 2) post(() -> focus(at(appTiles, 0)));
     }
 
-    /** Three whole rows at most; the focused one is always among them, and the grid never goes past its ends. */
     private void showRow(int row) {
         int rows = (appTiles.size() + COLUMNS - 1) / COLUMNS;
         int top = Math.max(row - VISIBLE_ROWS + 1, Math.min(topRow, row));
@@ -760,41 +762,50 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         grid.animate().translationY(-topRow * px(APP_H + APP_GAP)).setDuration(220);
     }
 
-    // Pages and the remote.
-
     void showAllApps() {
-        showPage(1);
+        showPage(2);
     }
 
     void showPage(int to) {
         if (to == page) return;
+        int from = page;
         View current = findFocus() == wifi ? beforeWifi : findFocus();
-        if (page == 0) homeFocus = current;
+        if (from == 0) homeFocus = current;
+        else if (from == 1) gamesFocus = current;
         else appsFocus = current;
         page = to;
-        FrameLayout in = to == 1 ? appsPage : homePage, out = to == 1 ? homePage : appsPage;
+        FrameLayout in = to == 0 ? homePage : to == 1 ? gamesPage : appsPage;
+        FrameLayout out = from == 0 ? homePage : from == 1 ? gamesPage : appsPage;
         float width = getWidth();
-        XboxSounds.play(activity, to == 1 ? "pageright" : "pageleft");
+        XboxSounds.play(activity, to > from ? "pageright" : "pageleft");
         homeTab.setTextColor(to == 0 ? 0xFFFFFFFF : 0x73FFFFFF);
-        appsTab.setTextColor(to == 1 ? 0xFFFFFFFF : 0x73FFFFFF);
+        gamesTab.setTextColor(to == 1 ? 0xFFFFFFFF : 0x73FFFFFF);
+        appsTab.setTextColor(to == 2 ? 0xFFFFFFFF : 0x73FFFFFF);
         out.animate().cancel();
         in.animate().cancel();
         in.setVisibility(VISIBLE);
-        in.setTranslationX(to == 1 ? width : -width);
+        in.setTranslationX(to > from ? width : -width);
         in.animate().translationX(0).setDuration(260);
-        out.animate().translationX(to == 1 ? -width : width).setDuration(260).withEndAction(() -> {
-            if ((page == 1 ? appsPage : homePage) != out) out.setVisibility(INVISIBLE);
+        out.animate().translationX(to > from ? -width : width).setDuration(260).withEndAction(() -> {
+            if (page != from) out.setVisibility(INVISIBLE);
         });
-        View back = to == 1 ? appsFocus : homeFocus;
-        if (back == null || !back.isAttachedToWindow()) back = to == 1 ? at(appTiles, 0) : hero;
+        if (to == 1) {
+            gamesPage.refresh();
+            gamesPage.startAvatar();
+        } else if (from == 1) {
+            gamesPage.stopAvatar();
+        }
+        View back = to == 0 ? homeFocus : to == 1 ? gamesFocus : appsFocus;
+        if (back == null || !back.isAttachedToWindow()) {
+            back = to == 0 ? hero : to == 1 ? gamesPage.getDefaultFocus() : at(appTiles, 0);
+        }
         focus(back);
     }
 
-    /** The D-pad and Back. True when the key was for this screen. */
     boolean onKey(KeyEvent event) {
         int code = event.getKeyCode();
         boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
-        if (code == KeyEvent.KEYCODE_BACK) {   // a home screen has nowhere to go back to
+        if (code == KeyEvent.KEYCODE_BACK) {
             if (down) showPage(0);
             return true;
         }
@@ -802,6 +813,7 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
                 && code != KeyEvent.KEYCODE_DPAD_UP && code != KeyEvent.KEYCODE_DPAD_DOWN) return false;
         if (down) {
             if (page == 0) moveHome(code, event.getRepeatCount() == 0);
+            else if (page == 1) moveGames(code, event.getRepeatCount() == 0);
             else moveApps(code, event.getRepeatCount() == 0);
         }
         return true;
@@ -854,6 +866,17 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         move(to, code);
     }
 
+    private void moveGames(int code, boolean first) {
+        if (code == KeyEvent.KEYCODE_DPAD_LEFT && first) showPage(0);
+        else if (code == KeyEvent.KEYCODE_DPAD_RIGHT && first) showPage(2);
+        else if (code == KeyEvent.KEYCODE_DPAD_UP) {
+            beforeWifi = findFocus();
+            move(wifi, code);
+        } else if (code == KeyEvent.KEYCODE_DPAD_DOWN && findFocus() == wifi) {
+            move(gamesPage.getDefaultFocus(), code);
+        }
+    }
+
     private void moveApps(int code, boolean first) {
         View f = findFocus();
         if (f == wifi) {
@@ -869,14 +892,14 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
             return;
         }
         if (i < 0) {
-            if (code == KeyEvent.KEYCODE_DPAD_LEFT && first) showPage(0);
+            if (code == KeyEvent.KEYCODE_DPAD_LEFT && first) showPage(1);
             else focus(at(appTiles, 0));
             return;
         }
         View to = null;
         if (code == KeyEvent.KEYCODE_DPAD_LEFT) {
             if (i % COLUMNS > 0) to = appTiles.get(i - 1);
-            else if (first) showPage(0);
+            else if (first) showPage(1);
         } else if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
             if (i % COLUMNS < COLUMNS - 1) to = at(appTiles, i + 1);
         } else if (code == KeyEvent.KEYCODE_DPAD_UP) {
@@ -889,15 +912,14 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         move(to, code);
     }
 
-    /** Focus with Android's own navigation sound, the same everywhere. Nothing at an edge. */
     private void move(View to, int code) {
         if (to == null) return;
         focus(to);
-        int effect = code == KeyEvent.KEYCODE_DPAD_UP ? AudioManager.FX_FOCUS_NAVIGATION_UP
-                : code == KeyEvent.KEYCODE_DPAD_DOWN ? AudioManager.FX_FOCUS_NAVIGATION_DOWN
-                : code == KeyEvent.KEYCODE_DPAD_LEFT ? AudioManager.FX_FOCUS_NAVIGATION_LEFT
-                : AudioManager.FX_FOCUS_NAVIGATION_RIGHT;
-        AudioManager audio = (AudioManager) activity.getSystemService(Context.AUDIO_SERVICE);
+        int effect = code == KeyEvent.KEYCODE_DPAD_UP ? android.media.AudioManager.FX_FOCUS_NAVIGATION_UP
+                : code == KeyEvent.KEYCODE_DPAD_DOWN ? android.media.AudioManager.FX_FOCUS_NAVIGATION_DOWN
+                : code == KeyEvent.KEYCODE_DPAD_LEFT ? android.media.AudioManager.FX_FOCUS_NAVIGATION_LEFT
+                : android.media.AudioManager.FX_FOCUS_NAVIGATION_RIGHT;
+        android.media.AudioManager audio = (android.media.AudioManager) activity.getSystemService(Context.AUDIO_SERVICE);
         if (audio != null) audio.playSoundEffect(effect);
     }
 
@@ -913,8 +935,6 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
     private static View at(List<View> list, int i) {
         return i >= 0 && i < list.size() ? list.get(i) : null;
     }
-
-    // Layout helpers, in the same 1920×1080 space as the classic home.
 
     private int px(float v) {
         return Math.round(v * k);
@@ -949,32 +969,33 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         return f;
     }
 
-    /**
-     * A focusable tile. Its white border is drawn by the tile itself, on its own bounds, so the two can't drift apart;
-     * focused it also grows a little.
-     */
     private static final class Tile extends FrameLayout {
-        private final Paint border = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint glow = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final float k;
         private final boolean green;
 
         Tile(Context c, int color) {
             super(c);
-            green = color == GREEN;
+            green = color == GREEN || color == NIGHT_GREEN;
             k = c.getResources().getDisplayMetrics().widthPixels / 1920f;
-            setBackgroundColor(color);
+            if (green) {
+                setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                        new int[]{0xFF1A9E1A, 0xFF0E6B0E}));
+            } else if (color != 0) {
+                setBackgroundColor(color);
+            }
             setFocusable(true);
             setClickable(true);
-            setSoundEffectsEnabled(false);   // the Xbox sound instead of Android's click
+            setSoundEffectsEnabled(false);
             setDefaultFocusHighlightEnabled(false);
             setElevation(10 * k);
-            border.setStyle(Paint.Style.STROKE);
-            border.setStrokeWidth(Math.max(2, 6 * k));
-            border.setColor(0xFFFFFFFF);
         }
 
         void tint(boolean night) {
-            if (green) setBackgroundColor(night ? NIGHT_GREEN : GREEN);
+            if (green) {
+                setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                        night ? new int[]{0xFF0D5A0D, 0xFF063A06} : new int[]{0xFF1A9E1A, 0xFF0E6B0E}));
+            }
             if (Build.VERSION.SDK_INT >= 28) {
                 int shadow = night ? 0x806FE03A : 0xFF000000;
                 setOutlineAmbientShadowColor(shadow);
@@ -992,12 +1013,14 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         @Override protected void dispatchDraw(Canvas c) {
             super.dispatchDraw(c);
             if (!isFocused()) return;
-            float half = border.getStrokeWidth() / 2;
-            c.drawRect(half, half, getWidth() - half, getHeight() - half, border);
+            float w = getWidth(), h = getHeight();
+            glow.setShader(new LinearGradient(0, 0, 0, h * 0.75f,
+                    new int[]{0x88FFFFFF, 0x33FFFFFF, 0x00FFFFFF},
+                    new float[]{0f, 0.45f, 1f}, Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, w, h, glow);
         }
     }
 
-    /** Wi-Fi (or the cable); crossed out in red without internet. */
     private static final class NetView extends View {
         private final Paint slash = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final float size;
@@ -1026,7 +1049,6 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         }
     }
 
-    /** One of the classic home's symbols, white, centered. */
     private static final class IconView extends View {
         private String name;
         private final float size;
@@ -1048,10 +1070,6 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         }
     }
 
-    /**
-     * The apps' window: whole between the tabs and the bottom; above, the row that left is nearly invisible behind the
-     * tabs; below, less than half of the next row shows, fading out.
-     */
     private static final class FadeFrame extends FrameLayout {
         private final Paint mask = new Paint();
         private final float k;
@@ -1082,10 +1100,8 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         }
     }
 
-    /** The soft shadow on the "floor" under the whole dashboard. */
     private static final class FloorShadow extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
-
         private boolean night;
 
         FloorShadow(Context c) {

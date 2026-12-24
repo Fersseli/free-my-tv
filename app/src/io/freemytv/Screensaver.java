@@ -1,5 +1,9 @@
 package io.freemytv;
 
+import android.graphics.Bitmap;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Handler;
+import android.os.Looper;
 import android.service.dreams.DreamService;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -9,12 +13,6 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-/**
- * The Free My TV screensaver (enabled in Free My TV mode via `settings put secure screensaver_components`). The system
- * still decides when it starts and when the TV turns off (e.g. after 10 min idle, then 2 h later), as before: the app
- * doesn't change those timings. Any key exits; with Watch from the screensaver on (Home Settings), OK first opens the
- * title on screen in its app.
- */
 public class Screensaver extends DreamService {
     private DreamView view;
 
@@ -22,47 +20,65 @@ public class Screensaver extends DreamService {
         super.onAttachedToWindow();
         Watchdog.install(this);
         Ui.init(this);
-        // Also here, not only when the home screen resumes: on Android 11 the dream is in the main process, and a TV
-        // that idles here would go days without the home screen's check. ScreensaverAlone has reloaded the settings.
         ImmichPhotos.syncIfDue(this, null);
-        setInteractive(Prefs.saverWatch());   // interactive: the keys come here instead of waking the TV
+        setInteractive(Prefs.saverWatch());
         setFullscreen(true);
         setScreenBright(true);
         view = new DreamView(this);
         setContentView(view);
-        addLastGame();
+        addLastGameFullscreen();
     }
 
-    /** The last Xbox game, small, in the top left corner (only with an OpenXBL key set on the Xbox home). */
-    private void addLastGame() {
+    private void addLastGameFullscreen() {
         XboxGame game = XboxGame.cached(this);
+        XboxGame.loadExtras(this);
         if (game == null) return;
         float k = getResources().getDisplayMetrics().widthPixels / 1920f;
-        LinearLayout card = new LinearLayout(this);
-        card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setPadding((int) (16 * k), (int) (16 * k), (int) (28 * k), (int) (16 * k));
-        card.setBackgroundColor(0x99000000);
-        if (game.cover.exists()) {
-            ImageView cover = new ImageView(this);
-            cover.setImageBitmap(game.bitmap((int) (96 * k)));
-            card.addView(cover, new LinearLayout.LayoutParams((int) (96 * k), (int) (96 * k)));
+
+        ImageView bg = new ImageView(this);
+        bg.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        bg.setBackgroundColor(0xFF000000);
+        addContentView(bg, new FrameLayout.LayoutParams(-1, -1));
+
+        final String url = XboxGame.backdropUrl;
+        new Thread(() -> {
+            Bitmap bmp = XboxGame.downloadBackdrop(getApplicationContext(), url);
+            if (bmp == null && game.cover.exists()) {
+                bmp = game.bitmap(getResources().getDisplayMetrics().heightPixels);
+            }
+            if (bmp != null) {
+                final Bitmap result = bmp;
+                new Handler(Looper.getMainLooper()).post(() -> bg.setImageBitmap(result));
+            }
+        }, "saver-bg").start();
+
+        LinearLayout overlay = new LinearLayout(this);
+        overlay.setOrientation(LinearLayout.VERTICAL);
+        overlay.setPadding((int) (64 * k), (int) (24 * k), (int) (64 * k), (int) (64 * k));
+        GradientDrawable shade = new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
+                new int[]{0xDD000000, 0x55000000, 0x00000000});
+        overlay.setBackground(shade);
+        TextView title = new TextView(this);
+        title.setText(game.name);
+        title.setTextColor(0xFFFFFFFF);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_PX, 56 * k);
+        title.setShadowLayer(8 * k, 0, 2 * k, 0xCC000000);
+        overlay.addView(title);
+        if (!game.progress.isEmpty()) {
+            TextView progress = new TextView(this);
+            progress.setText(game.progress);
+            progress.setTextColor(0xCCFFFFFF);
+            progress.setTextSize(TypedValue.COMPLEX_UNIT_PX, 30 * k);
+            progress.setShadowLayer(6 * k, 0, 2 * k, 0xCC000000);
+            overlay.addView(progress);
         }
-        TextView text = new TextView(this);
-        text.setText("Último jogo\n" + game.name);
-        text.setTextColor(0xFFFFFFFF);
-        text.setTextSize(TypedValue.COMPLEX_UNIT_PX, 28 * k);
-        text.setPadding((int) (20 * k), 0, 0, 0);
-        card.addView(text);
-        FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
-        p.leftMargin = p.topMargin = (int) (64 * k);
-        addContentView(card, p);
+        addContentView(overlay, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         if (!isInteractive()) return super.dispatchKeyEvent(event);
         int code = event.getKeyCode();
         boolean ok = code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER;
-        // OK acts when it's released, so the app it opens doesn't get the release; any other key closes at once.
         if (ok ? event.getAction() == KeyEvent.ACTION_UP : event.getAction() == KeyEvent.ACTION_DOWN) {
             if (ok && view != null) view.watch();
             finish();

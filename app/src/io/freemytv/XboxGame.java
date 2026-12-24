@@ -20,19 +20,23 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 
-/**
- * The last game played on the owner's Xbox account. Read from Xbox Live after a Microsoft sign-in with a code (see
- * XboxLogin), or else through OpenXBL (xbl.io, not Microsoft) with a key typed on the TV. Either secret stays in this
- * app's private storage. The result is cached in two files, which the screensaver reads too.
- */
 final class XboxGame {
     private static final String PREFS = "xbox", INFO = "xbox-game.txt", COVER = "xbox-cover.img";
-    private static final long EVERY = 10 * 60_000L;
+    private static final String BACKDROP_URL = "xbox-backdrop.txt", BACKDROP = "xbox-backdrop.img";
+    private static final String PROFILE = "xbox-profile.txt", GAMERPIC = "xbox-gamerpic.img";
+    private static final String ACH = "xbox-ach.txt", ACH_IMG = "xbox-ach.img";
+    private static final long EVERY = 15 * 60_000L;
     private static long asked;
     private static boolean busy;
 
     final String name, progress;
-    final File cover;   // may not exist
+    final File cover;
+
+    static String gamertag = "", gamerscore = "", backdropUrl = "";
+    static int totalGames = 0, totalAchievements = 0;
+    static String lastAchName = "", lastAchGame = "";
+    static int lastAchScore = 0;
+    static File gamerpicFile, achImageFile;
 
     private XboxGame(String name, String progress, File cover) {
         this.name = name;
@@ -41,7 +45,6 @@ final class XboxGame {
     }
 
     interface Done {
-        /** `problem` is null when it worked. On the main thread. */
         void done(String problem);
     }
 
@@ -57,7 +60,6 @@ final class XboxGame {
         return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("refresh", "");
     }
 
-    /** Microsoft replaces the token on each use: the same account goes on. */
     static void keepRefreshToken(Context c, String token) {
         c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("refresh", token).apply();
     }
@@ -66,14 +68,17 @@ final class XboxGame {
         return !key(c).isEmpty() || !refreshToken(c).isEmpty();
     }
 
-    /** One way in at a time: an OpenXBL key, a Microsoft sign-in, or (both empty) none. */
     static void connect(Context c, String key, String refresh) {
         c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                 .putString("key", key).putString("refresh", refresh).apply();
-        // Another account or none: the last one's game goes.
-        new File(c.getFilesDir(), INFO).delete();
-        new File(c.getFilesDir(), COVER).delete();
+        for (String f : new String[]{INFO, COVER, BACKDROP_URL, BACKDROP, PROFILE, GAMERPIC, ACH, ACH_IMG}) {
+            new File(c.getFilesDir(), f).delete();
+        }
         asked = 0;
+        gamertag = ""; gamerscore = ""; backdropUrl = "";
+        totalGames = 0; totalAchievements = 0;
+        lastAchName = ""; lastAchGame = ""; lastAchScore = 0;
+        gamerpicFile = null; achImageFile = null;
     }
 
     static XboxGame cached(Context c) {
@@ -87,7 +92,37 @@ final class XboxGame {
         }
     }
 
-    /** The cover, scaled down to about `height` pixels. Off the main thread. */
+    /** Load cached profile/achievement data from disk (safe to call anytime). */
+    static void loadExtras(Context c) {
+        try {
+            File f = new File(c.getFilesDir(), BACKDROP_URL);
+            if (f.exists()) backdropUrl = new String(read(new FileInputStream(f)), StandardCharsets.UTF_8).trim();
+        } catch (IOException ignored) {}
+        try {
+            File f = new File(c.getFilesDir(), PROFILE);
+            if (f.exists()) {
+                String[] p = new String(read(new FileInputStream(f)), StandardCharsets.UTF_8).split("\n", -1);
+                if (p.length > 0) gamertag = p[0];
+                if (p.length > 1) gamerscore = p[1];
+                if (p.length > 2) try { totalGames = Integer.parseInt(p[2]); } catch (NumberFormatException ignored) {}
+                if (p.length > 3) try { totalAchievements = Integer.parseInt(p[3]); } catch (NumberFormatException ignored) {}
+            }
+        } catch (IOException ignored) {}
+        try {
+            File f = new File(c.getFilesDir(), ACH);
+            if (f.exists()) {
+                String[] a = new String(read(new FileInputStream(f)), StandardCharsets.UTF_8).split("\n", -1);
+                if (a.length > 0) lastAchName = a[0];
+                if (a.length > 1) lastAchGame = a[1];
+                if (a.length > 2) try { lastAchScore = Integer.parseInt(a[2]); } catch (NumberFormatException ignored) {}
+            }
+        } catch (IOException ignored) {}
+        File gp = new File(c.getFilesDir(), GAMERPIC);
+        gamerpicFile = gp.exists() ? gp : null;
+        File ai = new File(c.getFilesDir(), ACH_IMG);
+        achImageFile = ai.exists() ? ai : null;
+    }
+
     Bitmap bitmap(int height) {
         BitmapFactory.Options o = new BitmapFactory.Options();
         o.inJustDecodeBounds = true;
@@ -96,6 +131,30 @@ final class XboxGame {
         while (o.outHeight / (o.inSampleSize * 2) >= height) o.inSampleSize *= 2;
         o.inJustDecodeBounds = false;
         return BitmapFactory.decodeFile(cover.getPath(), o);
+    }
+
+    static Bitmap downloadBackdrop(Context c, String url) {
+        if (url == null || url.isEmpty()) return null;
+        // Pedir uma versão maior: substituir w/h se presentes
+        String big = url.replaceAll("w=\\d+", "w=1920").replaceAll("h=\\d+", "h=1080");
+        File target = new File(c.getFilesDir(), BACKDROP);
+        if (target.exists() && target.length() > 20_000) {
+            return BitmapFactory.decodeFile(target.getPath());
+        }
+        try {
+            HttpURLConnection http = (HttpURLConnection) new URL(big).openConnection();
+            http.setConnectTimeout(10_000);
+            http.setReadTimeout(20_000);
+            try (InputStream in = http.getInputStream(); OutputStream out = new FileOutputStream(target)) {
+                byte[] buf = new byte[8192];
+                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+            } finally {
+                http.disconnect();
+            }
+            return BitmapFactory.decodeFile(target.getPath());
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     static synchronized void refresh(Context context, boolean now, Done done) {
@@ -110,13 +169,15 @@ final class XboxGame {
             try {
                 if (token.isEmpty()) fetch(c, key);
                 else save(c, XboxLogin.titles(c, token));
+                loadExtras(c);
+                if (!token.isEmpty()) {
+                    try { fetchExtras(c, token); } catch (Exception e) { AppLog.w("xbox extras: " + e.getMessage()); }
+                }
             } catch (Exception e) {
                 problem = e.getMessage() == null ? "erro de rede" : e.getMessage();
                 AppLog.w("xbox game: " + problem);
             }
-            synchronized (XboxGame.class) {
-                busy = false;
-            }
+            synchronized (XboxGame.class) { busy = false; }
             String result = problem;
             new Handler(Looper.getMainLooper()).post(() -> done.done(result));
         }, "xbox-game").start();
@@ -126,7 +187,7 @@ final class XboxGame {
         HttpURLConnection http = (HttpURLConnection) new URL("https://api.xbl.io/v2/player/titleHistory").openConnection();
         http.setConnectTimeout(10_000);
         http.setReadTimeout(20_000);
-        http.setInstanceFollowRedirects(false);   // the key goes to this host only
+        http.setInstanceFollowRedirects(false);
         http.setRequestProperty("X-Authorization", key);
         http.setRequestProperty("Accept", "application/json");
         http.setRequestProperty("Accept-Language", "pt-BR");
@@ -142,64 +203,104 @@ final class XboxGame {
         } finally {
             http.disconnect();
         }
-        // Answers may come wrapped as {"content": ..., "code": Xbox Live's status}.
         int code = root.optInt("code", 200);
         if (code == 401 || code == 403) throw new IOException("entre de novo na sua conta no site xbl.io");
         JSONObject body = root.has("content") ? root.optJSONObject("content") : root;
         save(c, body == null ? null : body.optJSONArray("titles"));
     }
 
-    /** Keeps the most recently played game of a title history (both services answer in the same shape). */
     private static void save(Context c, JSONArray titles) throws IOException {
         if (titles == null) throw new IOException("resposta sem a lista de jogos");
         JSONObject last = null;
         String when = "";
+        int games = 0, ach = 0;
         for (int i = 0; i < titles.length(); i++) {
             JSONObject t = titles.optJSONObject(i);
             if (t == null || !"Game".equalsIgnoreCase(t.optString("type"))) continue;
+            games++;
+            JSONObject ta = t.optJSONObject("achievement");
+            if (ta != null) ach += ta.optInt("currentAchievements", 0);
             JSONObject history = t.optJSONObject("titleHistory");
             String played = history == null ? "" : history.optString("lastTimePlayed");
-            if (played.compareTo(when) > 0) {
-                when = played;
-                last = t;
-            }
+            if (played.compareTo(when) > 0) { when = played; last = t; }
         }
         if (last == null) throw new IOException("nenhum jogo no histórico");
+        totalGames = games;
+        totalAchievements = ach;
         String progress = "";
         JSONObject a = last.optJSONObject("achievement");
         if (a != null) {
             progress = a.optInt("currentAchievements") + " conquistas  ·  " + a.optInt("currentGamerscore")
                     + " de " + a.optInt("totalGamerscore") + " G";
         }
-        cover(c, last.optString("displayImage"));
+        String img = last.optString("displayImage");
+        cover(c, img);
+        // Backdrop URL: guarda a URL original e tenta uma versão maior
+        backdropUrl = img;
+        try (OutputStream out = new FileOutputStream(new File(c.getFilesDir(), BACKDROP_URL))) {
+            out.write(img.getBytes(StandardCharsets.UTF_8));
+        }
         String info = last.optString("name").replace('\n', ' ') + "\n" + progress;
         try (OutputStream out = new FileOutputStream(new File(c.getFilesDir(), INFO))) {
             out.write(info.getBytes(StandardCharsets.UTF_8));
         }
     }
 
+    private static void fetchExtras(Context c, String refresh) throws Exception {
+        XboxLogin.Profile profile = XboxLogin.fetchProfile(c, refresh);
+        gamertag = profile.gamertag;
+        gamerscore = profile.gamerscore;
+        if (profile.gamerpicUrl != null && !profile.gamerpicUrl.isEmpty()) {
+            gamerpicFile = downloadFile(c, profile.gamerpicUrl, GAMERPIC);
+        }
+        try (OutputStream out = new FileOutputStream(new File(c.getFilesDir(), PROFILE))) {
+            out.write((gamertag + "\n" + gamerscore + "\n" + totalGames + "\n" + totalAchievements)
+                    .getBytes(StandardCharsets.UTF_8));
+        }
+        XboxLogin.Achievement ach = XboxLogin.fetchRecentAchievement(c, refresh);
+        if (ach != null) {
+            lastAchName = ach.name;
+            lastAchGame = ach.gameName;
+            lastAchScore = ach.score;
+            if (ach.imageUrl != null && !ach.imageUrl.isEmpty()) {
+                achImageFile = downloadFile(c, ach.imageUrl, ACH_IMG);
+            }
+            try (OutputStream out = new FileOutputStream(new File(c.getFilesDir(), ACH))) {
+                out.write((lastAchName + "\n" + lastAchGame + "\n" + lastAchScore).getBytes(StandardCharsets.UTF_8));
+            }
+        }
+    }
+
     private static void cover(Context c, String url) {
         File target = new File(c.getFilesDir(), COVER), part = new File(c.getFilesDir(), COVER + ".part");
-        if (url.isEmpty() || "null".equals(url)) {
-            target.delete();
-            return;
-        }
+        if (url.isEmpty() || "null".equals(url)) { target.delete(); return; }
         url = url.replace("http://", "https://").replace("images-eds.xboxlive.com", "images-eds-ssl.xboxlive.com");
         try {
-            HttpURLConnection http = (HttpURLConnection) new URL(url).openConnection();   // no key here
+            HttpURLConnection http = (HttpURLConnection) new URL(url).openConnection();
             http.setConnectTimeout(10_000);
             http.setReadTimeout(20_000);
             try (InputStream in = http.getInputStream(); OutputStream out = new FileOutputStream(part)) {
                 byte[] buffer = new byte[8192];
                 for (int n; (n = in.read(buffer)) > 0; ) out.write(buffer, 0, n);
-            } finally {
-                http.disconnect();
-            }
+            } finally { http.disconnect(); }
             if (!part.renameTo(target)) part.delete();
-        } catch (IOException e) {
-            target.delete();   // better none than another game's
-            part.delete();
-        }
+        } catch (IOException e) { target.delete(); part.delete(); }
+    }
+
+    private static File downloadFile(Context c, String url, String name) {
+        url = url.replace("http://", "https://");
+        File target = new File(c.getFilesDir(), name), part = new File(c.getFilesDir(), name + ".part");
+        try {
+            HttpURLConnection http = (HttpURLConnection) new URL(url).openConnection();
+            http.setConnectTimeout(10_000);
+            http.setReadTimeout(20_000);
+            try (InputStream in = http.getInputStream(); OutputStream out = new FileOutputStream(part)) {
+                byte[] buf = new byte[8192];
+                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+            } finally { http.disconnect(); }
+            if (!part.renameTo(target)) part.delete();
+            return target.exists() ? target : null;
+        } catch (IOException e) { target.delete(); part.delete(); return null; }
     }
 
     private static byte[] read(InputStream in) throws IOException {
