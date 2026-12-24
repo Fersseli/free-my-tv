@@ -92,7 +92,6 @@ final class XboxGame {
         }
     }
 
-    /** Load cached profile/achievement data from disk (safe to call anytime). */
     static void loadExtras(Context c) {
         try {
             File f = new File(c.getFilesDir(), BACKDROP_URL);
@@ -135,11 +134,14 @@ final class XboxGame {
 
     static Bitmap downloadBackdrop(Context c, String url) {
         if (url == null || url.isEmpty()) return null;
-        // Pedir uma versão maior: substituir w/h se presentes
-        String big = url.replaceAll("w=\\d+", "w=1920").replaceAll("h=\\d+", "h=1080");
+        String big = url.replace("http://", "https://")
+                .replace("images-eds.xboxlive.com", "images-eds-ssl.xboxlive.com")
+                .replaceAll("w=\\d+", "w=1920")
+                .replaceAll("h=\\d+", "h=1080");
         File target = new File(c.getFilesDir(), BACKDROP);
         if (target.exists() && target.length() > 20_000) {
-            return BitmapFactory.decodeFile(target.getPath());
+            Bitmap b = BitmapFactory.decodeFile(target.getPath());
+            if (b != null) return b;
         }
         try {
             HttpURLConnection http = (HttpURLConnection) new URL(big).openConnection();
@@ -167,11 +169,16 @@ final class XboxGame {
         new Thread(() -> {
             String problem = null;
             try {
-                if (token.isEmpty()) fetch(c, key);
-                else save(c, XboxLogin.titles(c, token));
-                loadExtras(c);
-                if (!token.isEmpty()) {
-                    try { fetchExtras(c, token); } catch (Exception e) { AppLog.w("xbox extras: " + e.getMessage()); }
+                if (token.isEmpty()) {
+                    fetch(c, key);
+                } else {
+                    save(c, XboxLogin.titles(c, token));
+                    loadExtras(c);
+                    try {
+                        fetchExtras(c);
+                    } catch (Exception e) {
+                        AppLog.w("xbox extras: " + e.getMessage());
+                    }
                 }
             } catch (Exception e) {
                 problem = e.getMessage() == null ? "erro de rede" : e.getMessage();
@@ -233,20 +240,27 @@ final class XboxGame {
             progress = a.optInt("currentAchievements") + " conquistas  ·  " + a.optInt("currentGamerscore")
                     + " de " + a.optInt("totalGamerscore") + " G";
         }
-        String img = last.optString("displayImage");
-        cover(c, img);
-        // Backdrop URL: guarda a URL original e tenta uma versão maior
-        backdropUrl = img;
-        try (OutputStream out = new FileOutputStream(new File(c.getFilesDir(), BACKDROP_URL))) {
-            out.write(img.getBytes(StandardCharsets.UTF_8));
+        String display = last.optString("displayImage");
+        String hero = last.optString("titledHeroArt");
+        if (hero.isEmpty() || "null".equals(hero)) hero = last.optString("superHeroArt");
+        if (hero.isEmpty() || "null".equals(hero)) hero = last.optString("background");
+        if (hero.isEmpty() || "null".equals(hero)) hero = display;
+        if (!hero.equals(backdropUrl)) {
+            backdropUrl = hero;
+            new File(c.getFilesDir(), BACKDROP).delete();
+            try (OutputStream out = new FileOutputStream(new File(c.getFilesDir(), BACKDROP_URL))) {
+                out.write(hero.getBytes(StandardCharsets.UTF_8));
+            }
         }
+        cover(c, display);
         String info = last.optString("name").replace('\n', ' ') + "\n" + progress;
         try (OutputStream out = new FileOutputStream(new File(c.getFilesDir(), INFO))) {
             out.write(info.getBytes(StandardCharsets.UTF_8));
         }
     }
 
-    private static void fetchExtras(Context c, String refresh) throws Exception {
+    private static void fetchExtras(Context c) throws Exception {
+        String refresh = refreshToken(c);
         XboxLogin.Profile profile = XboxLogin.fetchProfile(c, refresh);
         gamertag = profile.gamertag;
         gamerscore = profile.gamerscore;
@@ -257,6 +271,7 @@ final class XboxGame {
             out.write((gamertag + "\n" + gamerscore + "\n" + totalGames + "\n" + totalAchievements)
                     .getBytes(StandardCharsets.UTF_8));
         }
+        refresh = refreshToken(c);
         XboxLogin.Achievement ach = XboxLogin.fetchRecentAchievement(c, refresh);
         if (ach != null) {
             lastAchName = ach.name;

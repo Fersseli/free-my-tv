@@ -7,6 +7,8 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ImageDecoder;
 import android.graphics.Paint;
+import android.graphics.RadialGradient;
+import android.graphics.Shader;
 import android.graphics.drawable.AnimatedImageDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -58,16 +60,12 @@ final class XboxGamesPage extends FrameLayout {
         super(c);
         context = c;
         k = c.getResources().getDisplayMetrics().widthPixels / 1920f;
-        setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0xFF1A1A1A, 0xFF2D2D2D}));
         setClipChildren(false);
 
         // --- ÚLTIMO JOGO (centro) ---
         gameBox = new FrameLayout(c);
         gameBox.setFocusable(true);
         gameBox.setClickable(true);
-        gameBox.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0xFF1A9E1A, 0xFF0E6B0E}));
         gameBox.setElevation(10 * k);
         LayoutParams gb = new LayoutParams(px(700), px(700));
         gb.leftMargin = px(560);
@@ -180,6 +178,13 @@ final class XboxGamesPage extends FrameLayout {
         achText.addView(achGameText);
         achPanel.addView(achText);
 
+        // --- SOMBRA DO AVATAR ---
+        AvatarShadow shadow = new AvatarShadow(c);
+        LayoutParams sp = new LayoutParams(px(520), px(110));
+        sp.leftMargin = px(1380);
+        sp.topMargin = px(850);
+        addView(shadow, sp);
+
         // --- AVATAR (direita) ---
         avatarView = new ImageView(c);
         avatarView.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -188,10 +193,17 @@ final class XboxGamesPage extends FrameLayout {
         avp.topMargin = px(160);
         addView(avatarView, avp);
 
+        tint(false);
         refresh();
     }
 
-    /** Reload data from XboxGame cache. Safe to call anytime. */
+    void tint(boolean night) {
+        setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                night ? new int[]{0xFF000000, 0xFF070A07} : new int[]{0xFF6F767D, 0xFFD4D9DE}));
+        gameBox.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                night ? new int[]{0xFF0D5A0D, 0xFF063A06} : new int[]{0xFF1A9E1A, 0xFF0E6B0E}));
+    }
+
     void refresh() {
         XboxGame game = XboxGame.cached(context);
         XboxGame.loadExtras(context);
@@ -280,26 +292,25 @@ final class XboxGamesPage extends FrameLayout {
     private int pick(boolean justEntered) {
         int n = random.nextInt(100);
         if (justEntered) {
-            if (n < 35) return 1; // hello
-            if (n < 55) return 2; // zzz
-            if (n < 80) return 0; // idle
-            if (n < 90) return 3; // look_around
-            if (n < 95) return 4; // standing
-            return 5;             // whats_that
+            if (n < 35) return 1;
+            if (n < 55) return 2;
+            if (n < 80) return 0;
+            if (n < 90) return 3;
+            if (n < 95) return 4;
+            return 5;
         }
-        if (n < 55) return 0; // idle (maioria)
-        if (n < 68) return 2; // zzz
-        if (n < 80) return 3; // look_around
-        if (n < 90) return 4; // standing
-        if (n < 97) return 5; // whats_that
-        return 1;             // hello
+        if (n < 55) return 0;
+        if (n < 68) return 2;
+        if (n < 80) return 3;
+        if (n < 90) return 4;
+        if (n < 97) return 5;
+        return 1;
     }
 
     private int px(float v) {
         return Math.round(v * k);
     }
 
-    /** Círculo com "G" dentro, desenhado com Canvas. */
     private static final class GamerscoreIcon extends View {
         private final Paint circle = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -322,6 +333,30 @@ final class XboxGamesPage extends FrameLayout {
             c.drawCircle(cx, cy, r, circle);
             Paint.FontMetrics fm = text.getFontMetrics();
             c.drawText("G", cx, cy - (fm.ascent + fm.descent) / 2f, text);
+        }
+    }
+
+    private static final class AvatarShadow extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+
+        AvatarShadow(Context c) {
+            super(c);
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+            if (w <= 0) return;
+            paint.setShader(new RadialGradient(w / 2f, h / 2f, w / 2f,
+                    new int[]{0x99000000, 0x55000000, 0x00000000},
+                    new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            float cx = getWidth() / 2f, cy = getHeight() / 2f;
+            c.save();
+            c.translate(cx, cy);
+            c.scale(1f, getHeight() / (float) Math.max(1, getWidth()));
+            c.drawCircle(0, 0, getWidth() / 2f, paint);
+            c.restore();
         }
     }
 }

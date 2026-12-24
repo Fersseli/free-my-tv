@@ -93,7 +93,6 @@ final class XboxLogin {
         if (!cancelled) throw new IOException("o código expirou, tente de novo");
     }
 
-    /** Obtém o token XSTS e o XUID a partir do refresh token. */
     private static Xsts xsts(Context c, String refresh) throws Exception {
         Answer token = form(OAUTH + "token", "client_id", CLIENT_ID, "scope", SCOPE,
                 "grant_type", "refresh_token", "refresh_token", refresh);
@@ -126,7 +125,7 @@ final class XboxLogin {
     static JSONArray titles(Context c, String refresh) throws Exception {
         Xsts x = xsts(c, refresh);
         HttpURLConnection http = open("https://titlehub.xboxlive.com/users/xuid(" + x.xuid
-                + ")/titles/titlehistory/decoration/achievement,image");
+                + ")/titles/titlehistory/decoration/achievement,image,titledHeroArt,superHeroArt,background");
         http.setRequestProperty("Authorization", "XBL3.0 x=" + x.uhs + ";" + x.token);
         http.setRequestProperty("x-xbl-contract-version", "2");
         http.setRequestProperty("Accept-Language", "pt-BR");
@@ -137,7 +136,8 @@ final class XboxLogin {
 
     static Profile fetchProfile(Context c, String refresh) throws Exception {
         Xsts x = xsts(c, refresh);
-        HttpURLConnection http = open("https://profile.xboxlive.com/users/xuid(" + x.xuid + ")/profile/settings");
+        HttpURLConnection http = open("https://profile.xboxlive.com/users/xuid(" + x.xuid
+                + ")/profile/settings?settings=Gamertag,Gamerscore,GameDisplayPicRaw");
         http.setRequestProperty("Authorization", "XBL3.0 x=" + x.uhs + ";" + x.token);
         http.setRequestProperty("x-xbl-contract-version", "2");
         http.setRequestProperty("Accept-Language", "pt-BR");

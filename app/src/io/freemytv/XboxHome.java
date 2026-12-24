@@ -50,12 +50,14 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.TimeZone;
 
 final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.Listener {
     private static final String PREF = "xboxHome";
     private static final long ROTATE_MS = 60_000L;
     private static final int GREEN = 0xFF107C10, NIGHT_GREEN = 0xFF0A5A0A, DARK = 0xFF1E1E1E;
     private static final int NIGHT_FROM = 18, NIGHT_TO = 6;
+    private static final TimeZone TZ = TimeZone.getTimeZone("America/Sao_Paulo");
 
     static boolean enabled(Context c) {
         Prefs.init(c);
@@ -140,7 +142,7 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         data = HomeData.get(a);
         XboxSounds.load(a);
         setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0xFF1A1A1A, 0xFF2D2D2D}));
+                new int[]{0xFF6F767D, 0xFFD4D9DE}));
         setClipChildren(false);
 
         homePage = page();
@@ -518,18 +520,19 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
     }
 
     private void applyTheme(boolean force) {
-        int hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
+        int hour = Calendar.getInstance(TZ).get(Calendar.HOUR_OF_DAY);
         boolean now = hour >= NIGHT_FROM || hour < NIGHT_TO;
         if (!force && now == night) return;
         night = now;
         setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                night ? new int[]{0xFF000000, 0xFF070A07} : new int[]{0xFF1A1A1A, 0xFF2D2D2D}));
+                night ? new int[]{0xFF000000, 0xFF070A07} : new int[]{0xFF6F767D, 0xFFD4D9DE}));
         tint(this);
     }
 
     private void tint(View v) {
         if (v instanceof Tile) ((Tile) v).tint(night);
         if (v instanceof FloorShadow) ((FloorShadow) v).tint(night);
+        if (v instanceof XboxGamesPage) ((XboxGamesPage) v).tint(night);
         if (v instanceof android.view.ViewGroup) {
             android.view.ViewGroup group = (android.view.ViewGroup) v;
             for (int i = 0; i < group.getChildCount(); i++) tint(group.getChildAt(i));
