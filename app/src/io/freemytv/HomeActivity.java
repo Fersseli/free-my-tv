@@ -224,7 +224,7 @@ public class HomeActivity extends Activity {
             hideSplash();
             AppLog.w("at power-on: Home came first, no Live TV");
         }
-        if (xbox != null) xbox.showPage(wantsAllApps(intent) ? 1 : 0);
+        if (xbox != null) xbox.showPage(wantsAllApps(intent) ? 2 : 0);
         if (home == null) return;
         if (wantsAllApps(intent)) {
             home.showAllApps();
