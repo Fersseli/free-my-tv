@@ -217,7 +217,7 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         avatar = new XboxGamesPage(a);
         add(gamesPage, avatar, 1472, 390, 362, 500);
 
-        add(homePage, new FloorShadow(a), 180, 985, 1560, 90);
+        add(homePage, new FloorShadow(a), 180, 995, 1560, 85);
         left = column();
         add(homePage, left, 240, 200, 300, 600);
         right = column();
@@ -232,14 +232,14 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         heroTitle.setPadding(px(24), px(14), px(24), px(14));
         hero.addView(heroTitle, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         hero.setOnClickListener(v -> openPick());
-        add(homePage, hero, 546, 200, 828, 600);
+        add(homePage, hero, 543, 200, 834, 600);
 
         FrameLayout shelfArea = new FrameLayout(a);
         shelfArea.setClipChildren(false);
         shelf = new LinearLayout(a);
         shelf.setClipChildren(false);
         shelfArea.addView(shelf, new FrameLayout.LayoutParams(px(SHELF_STEP), px(159)));
-        add(homePage, shelfArea, 240, 806, 1440, 159);
+        add(homePage, shelfArea, 240, 850, 1440, 159);
 
         appsShadow = new FloorShadow(a);
         add(appsPage, appsShadow, 180, 985, 1560, 90);
@@ -249,9 +249,9 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         grid = column();
         add(viewport, grid, (int) APP_X, (int) APP_Y, (int) (COLUMNS * (APP_W + APP_GAP)) + 1, (int) (APP_H + APP_GAP));
         fadeTop = new View(a);
-        add(appsPage, fadeTop, 0, 0, 1920, 210);
+        add(appsPage, fadeTop, 200, 0, 1520, 208);
         fadeBottom = new View(a);
-        add(appsPage, fadeBottom, 0, 920, 1920, 160);
+        add(appsPage, fadeBottom, 200, 920, 1520, 160);
 
         // Added after the pages: nothing is ever drawn over the tabs.
         homeTab = text("home", 64, 0xFFFFFFFF);
@@ -674,7 +674,7 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
                 night ? new int[]{0xFF000000, 0xFF070A07} : new int[]{0xFF6F767D, 0xFFD4D9DE}));
         tint(this);
         // The apps' edges: the background's own colour at that height, more or less see-through.
-        fadeTop.setBackground(edge(new float[]{0, 196, 210}, new int[]{255, 215, 0}, 0));
+        fadeTop.setBackground(edge(new float[]{0, 150, 208}, new int[]{255, 255, 90}, 0));
         fadeBottom.setBackground(edge(new float[]{920, 932, 1040, 1080}, new int[]{0, 170, 255, 255}, 920));
     }
 
@@ -777,8 +777,8 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         name.setPadding(px(20), px(12), px(12), px(12));
         t.addView(name, new FrameLayout.LayoutParams(-1, -1));
         t.setOnClickListener(action);
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, px(196));
-        p.bottomMargin = px(6);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, px(198));
+        p.bottomMargin = px(3);
         column.addView(t, p);
         tiles.add(t);
     }
@@ -878,11 +878,25 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
                 packages.add(r.activityInfo.packageName);
                 labels.add(String.valueOf(r.loadLabel(pm)));
                 Drawable banner = r.activityInfo.loadBanner(pm);
-                banners.add(banner);
-                icons.add(banner == null ? r.loadIcon(pm) : null);
+                banners.add(banner == null ? null : sized(banner, px(APP_W), px(198)));
+                icons.add(banner == null ? sized(r.loadIcon(pm), px(126), px(126)) : null);
             }
             post(() -> setApps(keys, packages, labels, banners, icons));
         }, "xbox-apps").start();
+    }
+
+    /** The picture fitted into w×h as a GPU bitmap: the banners' originals are often far larger than the tile. */
+    private Drawable sized(Drawable d, int w, int h) {
+        int dw = d.getIntrinsicWidth(), dh = d.getIntrinsicHeight();
+        if (dw <= 0 || dh <= 0) return d;
+        float scale = Math.min(w / (float) dw, h / (float) dh);
+        int tw = Math.max(1, Math.round(dw * scale)), th = Math.max(1, Math.round(dh * scale));
+        Bitmap soft = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888);
+        d = d.mutate();
+        d.setBounds(0, 0, tw, th);
+        d.draw(new Canvas(soft));
+        Bitmap gpu = soft.copy(Bitmap.Config.HARDWARE, false);
+        return new android.graphics.drawable.BitmapDrawable(activity.getResources(), gpu != null ? gpu : soft);
     }
 
     private void setApps(String keys, List<String> packages, List<String> labels, List<Drawable> banners, List<Drawable> icons) {
@@ -893,6 +907,8 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         focusOn[2] = null;
         topRow = 0;
         grid.setTranslationY(0);
+        GradientDrawable shade = new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
+                new int[]{0xF0101214, 0xA0101214, 0x00101214});
         int count = packages.size() + 2;   // then "Conta Xbox" and, last, "Layout clássico"
         LinearLayout row = null;
         for (int i = 0; i < count; i++) {
@@ -930,18 +946,17 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
                     activity.recreate();
                 }));
             }
-            // A soft dark fade under the name, not a solid bar.
-            View shade = new View(activity);
-            shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
-                    new int[]{0xF0101214, 0xA0101214, 0x00101214}));
-            t.addView(shade, new FrameLayout.LayoutParams(-1, px(76), Gravity.BOTTOM));
+            // The name sits on its own soft dark fade: one view, not two.
             TextView name = text(label, 25, 0xFFFFFFFF);
+            name.setBackground(shade.getConstantState().newDrawable());
+            name.setGravity(Gravity.BOTTOM);
             name.setSingleLine(true);
             name.setEllipsize(android.text.TextUtils.TruncateAt.END);
             name.setPadding(px(16), 0, px(16), px(8));
-            t.addView(name, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+            t.addView(name, new FrameLayout.LayoutParams(-1, px(68), Gravity.BOTTOM));
             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(px(APP_W), px(APP_H));
             p.setMarginEnd(px(APP_GAP));
+            t.setElevation(0);   // a shadow only under the focused one: a dozen shadows were most of the frame
             row.addView(t, p);
             appTiles.add(t);
         }
@@ -1000,8 +1015,8 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         in.animate().cancel();
         in.setVisibility(VISIBLE);
         in.setTranslationX(forward ? width : -width);
-        in.animate().translationX(0).setDuration(260);
-        out.animate().translationX(forward ? -width : width).setDuration(260).withEndAction(() -> {
+        in.animate().translationX(0).withLayer().setDuration(260);
+        out.animate().translationX(forward ? -width : width).withLayer().setDuration(260).withEndAction(() -> {
             if (pages[page] != out) out.setVisibility(INVISIBLE);
         });
         View back = focusOn[to];
