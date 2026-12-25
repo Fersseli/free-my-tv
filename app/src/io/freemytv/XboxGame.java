@@ -108,6 +108,7 @@ final class XboxGame {
         o.inSampleSize = 1;
         while (o.outHeight / (o.inSampleSize * 2) >= height) o.inSampleSize *= 2;
         o.inJustDecodeBounds = false;
+        o.inPreferredConfig = Bitmap.Config.HARDWARE;   // lives on the GPU: no upload while drawing
         return BitmapFactory.decodeFile(file.getPath(), o);
     }
 

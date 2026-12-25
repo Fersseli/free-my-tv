@@ -291,16 +291,32 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
         return mine.isEmpty() ? recs.showcase() : mine;
     }
 
+    private String beforeGame = "";   // where the photos were when the game took a turn
+
+    /** The last Xbox game's art as a slide, if there is one. */
+    private Recs.Pick gamePick() {
+        XboxGame game = XboxGame.cached(getContext());
+        if (game == null || !game.cover.exists()) return null;
+        Recs.Pick p = new Recs.Pick();
+        p.kind = "xbox";
+        p.id = game.name.hashCode();
+        p.title = game.name;
+        p.photo = game.cover;
+        return p;
+    }
+
     /** Loads the next photo in the background (one at a time); once ready, it comes in at the right moment. */
     private void prepareNext() {
         if (!running || decoding || prepared != null) return;
         List<Recs.Pick> list = photos();
+        Recs.Pick game = gamePick();
+        if (list.isEmpty() && game != null) list = java.util.Collections.singletonList(game);
         if (list.isEmpty()) return;
         Slide last = incoming != null ? incoming : current;
         int start = 0;
         if (last != null) {
             for (int i = 0; i < list.size(); i++) {
-                if (Recs.key(list.get(i)).equals(Recs.key(last.pick))) {
+                if (Recs.key(list.get(i)).equals("xbox".equals(last.pick.kind) ? beforeGame : Recs.key(last.pick))) {
                     start = i + 1;
                     break;
                 }
@@ -314,6 +330,11 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
         for (int i = 0; i < list.size() && pick == null; i++) {
             Recs.Pick p = list.get((start + i) % list.size());
             if (!failed.contains(Recs.key(p))) pick = p;
+        }
+        // Every other slide is the last Xbox game.
+        if (game != null && last != null && !"xbox".equals(last.pick.kind)) {
+            beforeGame = Recs.key(last.pick);
+            pick = game;
         }
         if (pick == null) {
             if (current == null) fallback = true;
@@ -772,6 +793,10 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
     private void recordCaption(Slide s) {
         Canvas c = s.caption.beginRecording(w, h);
         try {
+            if ("xbox".equals(s.pick.kind)) {
+                c.drawText("Último jogo  ·  " + s.pick.title, MARGIN * k, META_BASE * k, metaPaint);
+                return;
+            }
             if (s.pick.photo != null) return;   // your photos have no caption
             // With the hint, the caption moves up a line: the hint takes the meta's place, 72 px from the bottom edge.
             boolean hint = Prefs.saverWatch() && s.pick.pkg != null;

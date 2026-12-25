@@ -60,6 +60,7 @@ public class HomeActivity extends Activity {
         if (XboxHome.enabled(this)) {
             xbox = new XboxHome(this);
             setContentView(xbox);
+            getWindow().setBackgroundDrawable(null);   // the screen paints every pixel itself
             return;
         }
         home = new HomeView(this);
