@@ -24,7 +24,8 @@ final class XboxGamesPage extends ImageView {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Random random = new Random();
-    private final Runnable next = () -> play(pick(false));
+    private Runnable next = () -> { };
+    private int last = -1;
     private AnimatedImageDrawable current;
     private boolean active;
     private int turn;   // tells a late decode it is no longer wanted
@@ -53,23 +54,29 @@ final class XboxGamesPage extends ImageView {
         super.onDetachedFromWindow();
     }
 
-    /** Entering: hello or ZZZ mostly. Afterwards idle mostly. */
+    /** Entering: hello or ZZZ mostly. After an idle, always something else (never the one just seen). */
     private int pick(boolean entering) {
         int n = random.nextInt(100);
-        if (entering) return n < 45 ? HELLO : n < 75 ? ZZZ : n < 85 ? IDLE : 3 + random.nextInt(3);
-        return n < 55 ? IDLE : n < 70 ? ZZZ : n < 75 ? HELLO : 3 + random.nextInt(3);
+        if (entering) return n < 50 ? HELLO : n < 80 ? ZZZ : 3 + random.nextInt(3);
+        int choice;
+        do {
+            n = random.nextInt(100);
+            choice = n < 10 ? HELLO : n < 35 ? ZZZ : 3 + random.nextInt(3);
+        } while (choice == last);
+        last = choice;
+        return choice;
     }
 
     private void play(int which) {
         handler.removeCallbacks(next);
         if (!active) return;
         int mine = ++turn;
-        int side = getLayoutParams().width;   // decoded at the size shown
+        int width = getLayoutParams().width, height = getLayoutParams().height;   // decoded at the size shown
         new Thread(() -> {
             try {
                 Drawable d = ImageDecoder.decodeDrawable(
                         ImageDecoder.createSource(getResources(), ANIMATIONS[which]),
-                        (decoder, info, source) -> decoder.setTargetSize(side, side));
+                        (decoder, info, source) -> decoder.setTargetSize(width, height));
                 handler.post(() -> show(mine, which, d));
             } catch (java.io.IOException | RuntimeException e) {
                 AppLog.w("xbox avatar: " + e.getMessage());
@@ -82,17 +89,20 @@ final class XboxGamesPage extends ImageView {
         release();
         current = (AnimatedImageDrawable) d;
         setImageDrawable(current);
-        if (which == IDLE || which == ZZZ) {   // these loop for a while
-            current.setRepeatCount(AnimatedImageDrawable.REPEAT_INFINITE);
-            handler.postDelayed(next, which == IDLE ? 25_000 : 20_000);
-        } else {
-            current.setRepeatCount(0);
-            current.registerAnimationCallback(new Animatable2.AnimationCallback() {
-                @Override public void onAnimationEnd(Drawable drawable) {
-                    if (mine == turn) play(IDLE);
-                }
-            });
-        }
+        // Idle twice, ZZZ four times, the others once; then idle and something else take turns.
+        current.setRepeatCount(which == IDLE ? 1 : which == ZZZ ? 3 : 0);
+        Runnable then = () -> {
+            if (mine == turn) play(which == IDLE ? pick(false) : IDLE);
+        };
+        current.registerAnimationCallback(new Animatable2.AnimationCallback() {
+            @Override public void onAnimationEnd(Drawable drawable) {
+                handler.removeCallbacks(next);
+                then.run();
+            }
+        });
+        // Should the end never be reported, move on anyway.
+        next = then;
+        handler.postDelayed(next, 30_000);
         current.start();
     }
 

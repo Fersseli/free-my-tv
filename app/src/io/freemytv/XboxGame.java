@@ -28,7 +28,7 @@ import java.nio.charset.StandardCharsets;
 final class XboxGame {
     private static final String PREFS = "xbox", INFO = "xbox-data.json", COVER = "xbox-art.img",
             PICTURE = "xbox-picture.img", BADGE = "xbox-badge.img";
-    private static final long EVERY = 15 * 60_000L, AFTER_RETURN = 5 * 60_000L;
+    private static final long EVERY = 15 * 60_000L, AFTER_RETURN = 30_000L;
     private static long asked;
     private static boolean busy;
 
@@ -93,7 +93,8 @@ final class XboxGame {
         File info = new File(c.getFilesDir(), INFO);
         if (!info.exists()) return null;
         try (InputStream in = new FileInputStream(info)) {
-            return new XboxGame(c, new JSONObject(new String(read(in), StandardCharsets.UTF_8)));
+            XboxGame game = new XboxGame(c, new JSONObject(new String(read(in), StandardCharsets.UTF_8)));
+            return hidden(game.name) ? null : game;   // saved before Roblox was left out
         } catch (IOException | org.json.JSONException e) {
             return null;
         }
@@ -108,6 +109,11 @@ final class XboxGame {
         while (o.outHeight / (o.inSampleSize * 2) >= height) o.inSampleSize *= 2;
         o.inJustDecodeBounds = false;
         return BitmapFactory.decodeFile(file.getPath(), o);
+    }
+
+    /** Never shown on the dashboard. */
+    private static boolean hidden(String name) {
+        return name.toLowerCase(java.util.Locale.ROOT).contains("roblox");
     }
 
     /** Back from another screen (the console, say): worth asking again a little sooner. */
@@ -187,7 +193,7 @@ final class XboxGame {
             if (a != null) earned += a.optInt("currentAchievements");
             JSONObject history = t.optJSONObject("titleHistory");
             String played = history == null ? "" : history.optString("lastTimePlayed");
-            if (played.compareTo(when) > 0) {
+            if (!hidden(t.optString("name")) && played.compareTo(when) > 0) {
                 when = played;
                 last = t;
             }
@@ -239,7 +245,8 @@ final class XboxGame {
             for (int i = 0; i < titles.length(); i++) {
                 JSONObject t = titles.getJSONObject(i);
                 earned += t.optInt("earnedAchievements");
-                if (t.optInt("earnedAchievements") > 0 && t.optString("lastUnlock").compareTo(when) > 0) {
+                if (t.optInt("earnedAchievements") > 0 && !hidden(t.optString("name"))
+                        && t.optString("lastUnlock").compareTo(when) > 0) {
                     when = t.optString("lastUnlock");
                     titleId = t.optString("titleId");
                 }
