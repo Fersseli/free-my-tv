@@ -311,7 +311,7 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
         if (away) {
             XboxSounds.play(activity, "welcome");
             XboxGame.returned();
-            index = 1;   // back from playing: the last game first
+            index = anyTurn();
             removeCallbacks(rotate);
             removeCallbacks(tick);
             postDelayed(rotate, ROTATE_MS);
@@ -709,6 +709,13 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
             android.view.ViewGroup group = (android.view.ViewGroup) v;
             for (int i = 0; i < group.getChildCount(); i++) tint(group.getChildAt(i));
         }
+    }
+
+    /** Where the big tile starts: any recommendation or the game, each as likely as another. */
+    private int anyTurn() {
+        int films = picks == null || picks.isEmpty() ? Math.max(1, recs.now().size()) : picks.size();
+        int any = new java.util.Random().nextInt(films + (game == null ? 0 : 1));
+        return any == films ? 1 : any * 2;   // odd turns are the game's, turn 2n is film n
     }
 
     private void openPick() {
@@ -1253,7 +1260,7 @@ final class XboxHome extends FrameLayout implements Recs.Listener, HomeData.List
             float scale = has ? 1 + Math.min(0.10f, 34 * k / Math.max(1, Math.max(getWidth(), getHeight()))) : 1;
             setTranslationZ(has ? 26 * k : 0);
             // Its column or row is drawn above the neighbours too.
-            if (getParent() instanceof LinearLayout) ((View) getParent()).setTranslationZ(has ? 1 : 0);
+            if (getParent() instanceof LinearLayout) ((View) getParent()).setTranslationZ(has ? 40 * k : 0);
             animate().scaleX(scale).scaleY(scale).setDuration(130);
             invalidate();
         }

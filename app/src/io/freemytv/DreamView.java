@@ -332,7 +332,7 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
             if (!failed.contains(Recs.key(p))) pick = p;
         }
         // Every other slide is the last Xbox game.
-        if (game != null && last != null && !"xbox".equals(last.pick.kind)) {
+        if (game != null && last != null && !"xbox".equals(last.pick.kind) && !failed.contains(Recs.key(game))) {
             beforeGame = Recs.key(last.pick);
             pick = game;
         }

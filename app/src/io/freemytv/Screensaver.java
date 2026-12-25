@@ -26,4 +26,30 @@ public class Screensaver extends DreamService {
         setContentView(view);
     }
 
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (!isInteractive()) return super.dispatchKeyEvent(event);
+        int code = event.getKeyCode();
+        boolean ok = code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER;
+        // OK acts when it's released, so the app it opens doesn't get the release; any other key closes at once.
+        if (ok ? event.getAction() == KeyEvent.ACTION_UP : event.getAction() == KeyEvent.ACTION_DOWN) {
+            if (ok && view != null) view.watch();
+            finish();
+        }
+        return true;
+    }
+
+    @Override public void onDreamingStarted() {
+        super.onDreamingStarted();
+        if (view != null) view.start();
+    }
+
+    @Override public void onDreamingStopped() {
+        if (view != null) view.stop();
+        super.onDreamingStopped();
+    }
+
+    @Override public void onDetachedFromWindow() {
+        if (view != null) view.stop();
+        super.onDetachedFromWindow();
+    }
 }
