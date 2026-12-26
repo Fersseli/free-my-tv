@@ -43,7 +43,7 @@ import java.util.concurrent.Executors;
  * Without photos (no TMDB key, or before the first fetch): the big clock over the night aurora.
  */
 final class DreamView extends View implements Choreographer.FrameCallback, HomeData.Listener, Recs.Listener {
-    private static final long SHOW_MS = 30_000, FADE_MS = 3_000, FIRST_MS = 1_600;
+    private static final long SHOW_MS = 45_000, GAME_MS = 60_000, NATURE_MS = 80_000, FADE_MS = 3_000, FIRST_MS = 1_600;
     /** How long each photo shows: yours as My Photos says (Photos.slideSeconds), the picks' SHOW_MS. */
     private long showMs = SHOW_MS;
     private final java.util.Random random = new java.util.Random();
@@ -291,7 +291,15 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
         return mine.isEmpty() ? recs.showcase() : mine;
     }
 
-    private String beforeGame = "";   // where the photos were when the game took a turn
+    private String lastFilm = "";   // where the films were when something else took a turn
+
+    private static boolean extra(Recs.Pick p) {
+        return "xbox".equals(p.kind) || "nature".equals(p.kind);
+    }
+
+    private long showFor(Slide s) {
+        return "xbox".equals(s.pick.kind) ? GAME_MS : "nature".equals(s.pick.kind) ? NATURE_MS : showMs;
+    }
 
     /** The last Xbox game's art as a slide, if there is one. */
     private Recs.Pick gamePick() {
@@ -301,6 +309,7 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
         p.kind = "xbox";
         p.id = game.name.hashCode();
         p.title = game.name;
+        p.meta = game.progress.replace(" neste jogo", "");
         p.photo = game.cover;
         return p;
     }
@@ -310,13 +319,14 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
         if (!running || decoding || prepared != null) return;
         List<Recs.Pick> list = photos();
         Recs.Pick game = gamePick();
+        NatureWallpapers.refresh(getContext());
         if (list.isEmpty() && game != null) list = java.util.Collections.singletonList(game);
         if (list.isEmpty()) return;
         Slide last = incoming != null ? incoming : current;
         int start = 0;
         if (last != null) {
             for (int i = 0; i < list.size(); i++) {
-                if (Recs.key(list.get(i)).equals("xbox".equals(last.pick.kind) ? beforeGame : Recs.key(last.pick))) {
+                if (Recs.key(list.get(i)).equals(extra(last.pick) ? lastFilm : Recs.key(last.pick))) {
                     start = i + 1;
                     break;
                 }
@@ -331,10 +341,18 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
             Recs.Pick p = list.get((start + i) % list.size());
             if (!failed.contains(Recs.key(p))) pick = p;
         }
-        // Every other slide is the last Xbox game.
-        if (game != null && last != null && !"xbox".equals(last.pick.kind) && !failed.contains(Recs.key(game))) {
-            beforeGame = Recs.key(last.pick);
-            pick = game;
+        // In five slides: film, nature, film, nature, the last Xbox game. What isn't there is a film.
+        int slot = slides % 5;
+        Recs.Pick other = null;
+        if (slot == 4) {
+            other = game;
+        } else if (slot % 2 == 1 && (list.isEmpty() || list.get(0).photo == null)) {   // not between your own photos
+            List<Recs.Pick> nature = NatureWallpapers.picks(getContext());
+            if (!nature.isEmpty()) other = nature.get((slides / 2) % nature.size());
+        }
+        if (other != null && last != null && !failed.contains(Recs.key(other))) {
+            if (!extra(last.pick)) lastFilm = Recs.key(last.pick);
+            pick = other;
         }
         if (pick == null) {
             if (current == null) fallback = true;
@@ -368,7 +386,7 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
                     whole = !Photos.fills(size.outWidth, size.outHeight);
                 }
                 images = Backdrop.photo(file, PW, PH, light, whole ? 0xFF000000 : 0);
-                images[0] = Backdrop.gpu(withScrims(images[0], chosen.photo == null, light[0], light[1]));
+                images[0] = Backdrop.gpu(withScrims(images[0], chosen.photo == null || extra(chosen), light[0], light[1]));
             } catch (Exception | OutOfMemoryError e) {
                 AppLog.w("screensaver: photo for “" + (chosen.photo != null ? chosen.photo.getName() : chosen.title) + "”: " + e.getMessage());
             }
@@ -410,7 +428,7 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
             prepareNext();
             return;
         }
-        if (incoming == null && prepared != null && up >= current.startedAt + showMs) {
+        if (incoming == null && prepared != null && up >= current.startedAt + showFor(current)) {
             incoming = prepared;
             prepared = null;
             incoming.startedAt = up;
@@ -446,7 +464,7 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
      * portraits and panoramas stay still, whole.
      */
     private void place(Slide s, long up, float[] out) {
-        float u = Ui.clamp((up - s.startedAt) / (float) (showMs + FADE_MS));
+        float u = Ui.clamp((up - s.startedAt) / (float) (showFor(s) + FADE_MS));
         float f = s.whole ? 0 : s.zoomIn ? u : 1 - u;
         float z = 1 + ZOOM * f;
         float rx = w * (z - 1) / 2, ry = h * (z - 1) / 2;
@@ -793,11 +811,11 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
     private void recordCaption(Slide s) {
         Canvas c = s.caption.beginRecording(w, h);
         try {
-            if ("xbox".equals(s.pick.kind)) {
-                c.drawText("Último jogo  ·  " + s.pick.title, MARGIN * k, META_BASE * k, metaPaint);
+            if ("nature".equals(s.pick.kind)) {
+                c.drawText("Foto: " + s.pick.title + "  ·  Wikimedia Commons", MARGIN * k, META_BASE * k, metaPaint);
                 return;
             }
-            if (s.pick.photo != null) return;   // your photos have no caption
+            if (s.pick.photo != null && !"xbox".equals(s.pick.kind)) return;   // your photos have no caption
             // With the hint, the caption moves up a line: the hint takes the meta's place, 72 px from the bottom edge.
             boolean hint = Prefs.saverWatch() && s.pick.pkg != null;
             float x = MARGIN * k, metaBase = (META_BASE - (hint ? 44 : 0)) * k, titleBase = metaBase - 58 * k;
